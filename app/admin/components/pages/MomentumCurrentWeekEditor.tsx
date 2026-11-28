@@ -33,9 +33,74 @@ import {
 
 function numOrNull(raw: string): number | null {
   const t = raw.trim();
-  if (!t) return null;
+  if (!t || t === '-' || t === '.' || t === '-.') return null;
   const n = Number(t);
   return Number.isFinite(n) ? n : null;
+}
+
+/** Format a stored number for the price field (keep decimals the user cares about). */
+function numberToPriceInput(value: number | null): string {
+  if (value == null || !Number.isFinite(value)) return '';
+  // Avoid 96.5000000001 junk; keep up to 4 decimals, strip trailing zeros.
+  const rounded = Math.round(value * 1e4) / 1e4;
+  return String(rounded);
+}
+
+/**
+ * Price / open field that allows typing decimals (96.50).
+ * Controlled number inputs drop the "." mid-keystroke — keep a draft string while focused.
+ */
+function DecimalInput({
+  value,
+  onChange,
+  placeholder,
+  'aria-label': ariaLabel,
+}: {
+  value: number | null;
+  onChange: (n: number | null) => void;
+  placeholder?: string;
+  'aria-label'?: string;
+}) {
+  const [focused, setFocused] = useState(false);
+  const [draft, setDraft] = useState(() => numberToPriceInput(value));
+
+  useEffect(() => {
+    if (!focused) setDraft(numberToPriceInput(value));
+  }, [value, focused]);
+
+  return (
+    <input
+      className={cellInput}
+      value={focused ? draft : numberToPriceInput(value)}
+      placeholder={placeholder}
+      inputMode="decimal"
+      aria-label={ariaLabel}
+      onFocus={() => {
+        setFocused(true);
+        setDraft(numberToPriceInput(value));
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const next = numOrNull(draft);
+        onChange(next);
+        setDraft(numberToPriceInput(next));
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        // Allow digits, one dot, optional leading minus while typing
+        if (raw !== '' && !/^-?\d*\.?\d*$/.test(raw)) return;
+        setDraft(raw);
+        if (raw.trim() === '' || raw.trim() === '-' || raw.trim() === '.' || raw.trim() === '-.') {
+          onChange(null);
+          return;
+        }
+        // Only push to parent when the string is a complete number (not trailing ".")
+        if (raw.endsWith('.')) return;
+        const next = numOrNull(raw);
+        if (next != null) onChange(next);
+      }}
+    />
+  );
 }
 
 /** Round a ratio to 1 decimal percent (0.052631… → 0.053). */
@@ -528,10 +593,11 @@ export default function MomentumCurrentWeekEditor({ dataActive = true }: { dataA
                       </select>
                     </td>
                     <td className={td}>
-                      <input
-                        className={cellInput}
-                        value={p.weekOpen ?? ''}
-                        onChange={(e) => updatePick(p.strategy, { weekOpen: numOrNull(e.target.value) })}
+                      <DecimalInput
+                        value={p.weekOpen}
+                        onChange={(weekOpen) => updatePick(p.strategy, { weekOpen })}
+                        placeholder="96.50"
+                        aria-label="Week open"
                       />
                     </td>
                     <td className={td}>
@@ -557,10 +623,11 @@ export default function MomentumCurrentWeekEditor({ dataActive = true }: { dataA
                       {tp$ == null ? '—' : tp$.toFixed(2)}
                     </td>
                     <td className={td}>
-                      <input
-                        className={cellInput}
-                        value={p.currentPrice ?? ''}
-                        onChange={(e) => updatePick(p.strategy, { currentPrice: numOrNull(e.target.value) })}
+                      <DecimalInput
+                        value={p.currentPrice}
+                        onChange={(currentPrice) => updatePick(p.strategy, { currentPrice })}
+                        placeholder="101.25"
+                        aria-label="Current price"
                       />
                     </td>
                     <td className={td}>
@@ -588,8 +655,12 @@ export default function MomentumCurrentWeekEditor({ dataActive = true }: { dataA
           </table>
         </div>
         <p className="border-t border-border px-4 py-3 text-xs text-muted-foreground sm:px-5">
-          Type percents as you say them (e.g. −2 for stop, 6 for take profit, 5.3 for return). Stored as ratios
-          behind the scenes. Return with Stop/Loss defaults to Return 5-d; edit to override.
+          Week Open and Current Price accept decimals (e.g. 96.50).{' '}
+          <span className="font-medium text-foreground">Refresh prices</span> pulls live quotes into Current
+          Price and recalculates Return 5-d (you can still edit Current Price by hand).{' '}
+          <span className="font-medium text-foreground">Close the week</span> writes a hard copy of returns
+          into Track Record — those values stay fixed after close. Percents: type −2 / 6 / 5.3 (stored as
+          ratios). Return with Stop/Loss defaults to Return 5-d; edit to override.
           {week ? ` Status: ${week.status}.` : null}
         </p>
       </div>
