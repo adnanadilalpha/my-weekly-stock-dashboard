@@ -63,11 +63,13 @@ export function useMomentumTrackRecord() {
     try {
       const { data, error: qErr } = await supabase
         .from('momentum_track_weeks')
-        .select('*')
+        .select(
+          'id,year,week,week_start,pick1_ticker,pick1_direction,pick1_return_5d,pick1_return_stop_loss,pick2_ticker,pick2_direction,pick2_return_5d,pick2_return_stop_loss,pick3_ticker,pick3_direction,pick3_return_5d,pick3_return_stop_loss,weekly_avg_5d,weekly_avg_stop_loss,cumulative_5d,cumulative_stop_loss,closed_at'
+        )
         .order('year', { ascending: false })
         .order('week', { ascending: false });
       if (qErr) throw new Error(qErr.message);
-      setWeeks(((data ?? []) as DbTrackWeek[]).map(mapDbTrack));
+      setWeeks(((data ?? []) as unknown as DbTrackWeek[]).map(mapDbTrack));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load track record.');
       setWeeks([]);

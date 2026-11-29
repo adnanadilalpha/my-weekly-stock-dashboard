@@ -59,14 +59,14 @@ export default function AdminSidebar({
       window.clearInterval(id);
       window.removeEventListener('mws-admin-notifications-dirty', onDirty);
     };
-  }, [getAccessToken, currentPage]);
+  }, [getAccessToken]);
 
   const groups: NavGroup[] = [
     {
       label: 'Overview',
       items: [
         { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-        { id: 'portfolio', label: 'Portfolio', icon: Briefcase },
+        { id: 'portfolio', label: 'Momentum', icon: Briefcase },
       ],
     },
     {

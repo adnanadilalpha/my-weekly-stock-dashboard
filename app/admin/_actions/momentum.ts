@@ -4,7 +4,6 @@ import { getAdminSupabase } from '@/lib/server/supabase-admin';
 import {
   average,
   compoundCumulative,
-  computeMomentumKpis,
   emptyPicksTemplate,
   normalizeDirection,
   return5d,
@@ -14,7 +13,6 @@ import type {
   MomentumCurrentPick,
   MomentumCurrentWeek,
   MomentumDirection,
-  MomentumKpis,
   MomentumStrategy,
   MomentumTrackWeek,
 } from '@/lib/momentum/types';
@@ -511,27 +509,15 @@ export async function listTrackRecordAction(
     const admin = getAdminSupabase();
     let q = admin
       .from('momentum_track_weeks')
-      .select('*')
+      .select(
+        'id,year,week,week_start,pick1_ticker,pick1_direction,pick1_return_5d,pick1_return_stop_loss,pick2_ticker,pick2_direction,pick2_return_5d,pick2_return_stop_loss,pick3_ticker,pick3_direction,pick3_return_5d,pick3_return_stop_loss,weekly_avg_5d,weekly_avg_stop_loss,cumulative_5d,cumulative_stop_loss,closed_at'
+      )
       .order('year', { ascending: false })
       .order('week', { ascending: false });
     if (opts?.limit) q = q.limit(opts.limit);
     const { data, error } = await q;
     if (error) return err(error.message);
-    return ok(((data ?? []) as DbTrack[]).map(mapTrack));
+    return ok(((data ?? []) as unknown as DbTrack[]).map(mapTrack));
   });
 }
 
-export async function getMomentumKpisAction(
-  accessToken: string | null | undefined
-): Promise<ActionResult<MomentumKpis>> {
-  return withAdmin(accessToken, async () => {
-    const admin = getAdminSupabase();
-    const { data, error } = await admin
-      .from('momentum_track_weeks')
-      .select('*')
-      .order('year', { ascending: false })
-      .order('week', { ascending: false });
-    if (error) return err(error.message);
-    return ok(computeMomentumKpis(((data ?? []) as DbTrack[]).map(mapTrack)));
-  });
-}

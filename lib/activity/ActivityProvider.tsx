@@ -188,8 +188,8 @@ export function ActivityProvider({ enabled, context, children }: ActivityProvide
         portfolioPage: context.portfolioPage,
       },
     });
-    void sendPayload({ heartbeat: true });
-  }, [context, enabled, sendPayload, trackEvent]);
+    // Heartbeat rides the regular 60s interval — avoid a second POST on every nav.
+  }, [context, enabled, trackEvent]);
 
   return <ActivityContext.Provider value={api}>{children}</ActivityContext.Provider>;
 }

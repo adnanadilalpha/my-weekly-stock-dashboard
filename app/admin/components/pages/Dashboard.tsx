@@ -22,8 +22,9 @@ import {
 } from '../../_actions/activity';
 import type { ActivityPlatform } from '@/lib/activity/labels';
 
-const REFRESH_MS = 35_000;
-const THROTTLE_MS = 3_500;
+/** Poll-only refresh — do not realtime-subscribe to activity tables (heartbeats would storm). */
+const REFRESH_MS = 60_000;
+const THROTTLE_MS = 8_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 type Period = 'day' | 'week' | 'month';
@@ -105,11 +106,10 @@ export default function Dashboard({ dataActive = true }: Props) {
     channelName: 'admin-dashboard-live',
     getAccessToken,
     refresh: throttledBackgroundFetch,
+    // Low-churn tables only. Activity session/event realtime re-triggers heavy Auth+DB scans.
     realtime: [
       { schema: 'public', table: 'api_health_log' },
       { schema: 'public', table: 'authorized_users' },
-      { schema: 'public', table: 'user_activity_sessions' },
-      { schema: 'public', table: 'user_activity_events' },
     ],
   });
 

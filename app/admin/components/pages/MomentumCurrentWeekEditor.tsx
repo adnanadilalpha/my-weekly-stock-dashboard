@@ -16,7 +16,6 @@ import { useAdmin } from '../../_lib/admin-context';
 import {
   closeWeekAction,
   getCurrentWeekAction,
-  getMomentumKpisAction,
   listTrackRecordAction,
   refreshCurrentWeekPricesAction,
   saveCurrentWeekAction,
@@ -24,6 +23,7 @@ import {
 import type { MomentumCurrentPick, MomentumCurrentWeek, MomentumKpis, MomentumTrackWeek } from '@/lib/momentum/types';
 import { MOMENTUM_STRATEGIES } from '@/lib/momentum/types';
 import {
+  computeMomentumKpis,
   formatRatioAsPct,
   formatTotalReturnPct,
   return5d,
@@ -308,21 +308,20 @@ export default function MomentumCurrentWeekEditor({ dataActive = true }: { dataA
     setError(null);
     try {
       const token = await getAccessToken();
-      const [cw, tr, kp] = await Promise.all([
+      const [cw, tr] = await Promise.all([
         getCurrentWeekAction(token),
-        listTrackRecordAction(token, { limit: 12 }),
-        getMomentumKpisAction(token),
+        // One track query for KPIs + preview (avoid a second full-table fetch).
+        listTrackRecordAction(token),
       ]);
       if (!cw.ok) throw new Error(cw.error);
       if (!tr.ok) throw new Error(tr.error);
-      if (!kp.ok) throw new Error(kp.error);
       setWeek(cw.data);
       setDraftYear(String(cw.data.year));
       setDraftWeek(String(cw.data.week));
       setDraftStart(cw.data.weekStart);
       setPicks(cw.data.picks.map(normalizePickPercents));
-      setTrack(tr.data);
-      setKpis(kp.data);
+      setTrack(tr.data.slice(0, 12));
+      setKpis(computeMomentumKpis(tr.data));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load.');
     } finally {
@@ -438,12 +437,11 @@ export default function MomentumCurrentWeekEditor({ dataActive = true }: { dataA
       setDraftWeek(String(res.data.next.week));
       setDraftStart(res.data.next.weekStart);
       setPicks(res.data.next.picks.map(normalizePickPercents));
-      const [tr, kp] = await Promise.all([
-        listTrackRecordAction(token, { limit: 12 }),
-        getMomentumKpisAction(token),
-      ]);
-      if (tr.ok) setTrack(tr.data);
-      if (kp.ok) setKpis(kp.data);
+      const tr = await listTrackRecordAction(token);
+      if (tr.ok) {
+        setTrack(tr.data.slice(0, 12));
+        setKpis(computeMomentumKpis(tr.data));
+      }
       setToast(
         `Closed ${res.data.track.year} W${res.data.track.week}. Next week ${res.data.next.year} W${res.data.next.week} is open.`
       );

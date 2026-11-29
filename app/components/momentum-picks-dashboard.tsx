@@ -2,11 +2,7 @@
 
 import { ChevronRight, RefreshCw } from 'lucide-react';
 import { AppHeader } from './app-header';
-import {
-  useMomentumCurrentWeek,
-  useMomentumKpis,
-  useMomentumTrackRecord,
-} from '@/lib/hooks/useMomentumData';
+import { useMomentumCurrentWeek, useMomentumKpis } from '@/lib/hooks/useMomentumData';
 import {
   formatRatioAsPct,
   formatTotalReturnPct,
@@ -51,29 +47,28 @@ export function MomentumPicksDashboard({
   onSignOut,
   onSelectPortfolio,
 }: MomentumPicksDashboardProps) {
-  const { kpis, loading: kpisLoading, error: kpisError, refetch: refetchKpis } = useMomentumKpis();
+  const {
+    kpis,
+    weeks,
+    loading: kpisLoading,
+    error: kpisError,
+    refetch: refetchKpis,
+  } = useMomentumKpis();
   const {
     week,
     loading: weekLoading,
     error: weekError,
     refetch: refetchWeek,
   } = useMomentumCurrentWeek();
-  const {
-    weeks,
-    loading: trackLoading,
-    error: trackError,
-    refetch: refetchTrack,
-  } = useMomentumTrackRecord();
 
-  const loading = kpisLoading || weekLoading || trackLoading;
-  const error = kpisError || weekError || trackError;
+  const loading = kpisLoading || weekLoading;
+  const error = kpisError || weekError;
   const recentWeeks = weeks.slice(0, 5);
   const strategyLabel = (id: string) => MOMENTUM_STRATEGIES.find((s) => s.id === id)?.label ?? id;
 
   const refetchAll = () => {
     void refetchKpis();
     void refetchWeek();
-    void refetchTrack();
   };
 
   return (
@@ -273,7 +268,7 @@ export function MomentumPicksDashboard({
                 </tr>
               </thead>
               <tbody>
-                {trackLoading && recentWeeks.length === 0 ? (
+                {kpisLoading && recentWeeks.length === 0 ? (
                   <tr>
                     <td className={`${td} text-muted-foreground`} colSpan={8}>
                       Loading…
