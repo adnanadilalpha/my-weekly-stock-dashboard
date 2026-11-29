@@ -11,6 +11,7 @@ function publicFlagTrue(value: string | undefined): boolean {
 
 /**
  * Admin-managed Current Week + Track Record (momentum_* tables).
- * Staging: true. Production: false until cutover after client approval.
+ * Cutover approved: set NEXT_PUBLIC_MOMENTUM_V2=true in production (already on Vercel).
+ * Sheet mirrors (momentum_picks_summary etc.) are no longer the SoT — disable PortfolioSync for those tabs.
  */
 export const isMomentumV2 = publicFlagTrue(process.env.NEXT_PUBLIC_MOMENTUM_V2);
