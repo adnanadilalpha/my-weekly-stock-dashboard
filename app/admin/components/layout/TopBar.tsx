@@ -8,7 +8,7 @@ interface TopBarProps {
 
 const pageMeta: Record<AdminPageKey, { title: string; subtitle?: string }> = {
   dashboard: { title: 'Dashboard', subtitle: 'Analytics' },
-  portfolio: { title: 'Portfolio', subtitle: 'Recap performance' },
+  portfolio: { title: 'Portfolio', subtitle: 'Current Week picks' },
   users: { title: 'Users', subtitle: 'Allowlist & access' },
   'formula-manager': { title: 'Formulas', subtitle: 'Scoring & ratings' },
   'ticker-management': { title: 'Tickers', subtitle: 'Universe & refresh' },
