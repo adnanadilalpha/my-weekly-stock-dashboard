@@ -22,23 +22,23 @@ export default function TopBar({ currentPage, onMenuClick }: TopBarProps) {
 
   return (
     <header className="admin-topbar sticky top-0 z-20 flex h-16 shrink-0 items-center border-b border-black/6 px-4 md:px-8">
-      <div className="mx-auto flex w-full max-w-7xl min-w-0 items-center gap-3">
-        <button
-          type="button"
-          onClick={onMenuClick}
-          className="inline-flex size-9 shrink-0 items-center justify-center rounded-full border border-black/8 bg-white/80 text-foreground md:hidden"
-          aria-label="Open admin menu"
-        >
-          <Menu size={18} strokeWidth={1.75} />
-        </button>
-        <div className="min-w-0 leading-tight">
+      <div className="flex w-full min-w-0 items-center justify-between gap-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <button
+            type="button"
+            onClick={onMenuClick}
+            className="inline-flex size-9 shrink-0 items-center justify-center rounded-full border border-black/8 bg-white/80 text-foreground md:hidden"
+            aria-label="Open admin menu"
+          >
+            <Menu size={18} strokeWidth={1.75} />
+          </button>
           <h1 className="truncate text-xl font-semibold tracking-tight text-foreground md:text-2xl">
             {meta.title}
           </h1>
-          {meta.subtitle ? (
-            <p className="truncate text-[12px] text-muted-foreground md:text-[13px]">{meta.subtitle}</p>
-          ) : null}
         </div>
+        {meta.subtitle ? (
+          <p className="shrink-0 text-right text-[13px] text-muted-foreground">{meta.subtitle}</p>
+        ) : null}
       </div>
     </header>
   );
