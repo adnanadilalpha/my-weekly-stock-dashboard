@@ -8,6 +8,9 @@ const SIGNIFICANT_PAGE_VIEWS = new Set([
   'ticker-analysis',
   'dashboard',
   'my-holdings',
+  'current-week',
+  'track-record',
+  // Legacy sheet portfolio keys (mobile / historical events)
   'momentum-combined',
   'dow30',
   'large-caps',

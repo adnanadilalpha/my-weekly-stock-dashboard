@@ -6,8 +6,6 @@ import { IndexPage } from './components/index-page';
 import { ReadMePage } from './components/readme-page';
 import { TickerAnalysisPage } from './components/ticker-analysis-page';
 import { DashboardPage } from './components/dashboard-page';
-import { PortfolioDashboardPage } from './components/portfolio-dashboard-page';
-import { PortfolioDetailPage } from './components/portfolio-detail-page';
 import { MomentumPicksDashboard } from './components/momentum-picks-dashboard';
 import { MomentumCurrentWeekPage } from './components/momentum-current-week-page';
 import { MomentumTrackRecordPage } from './components/momentum-track-record-page';
@@ -16,7 +14,6 @@ import { ChatDrawer } from './components/intelligence/chat-drawer';
 import type { PageView, AppMode, PortfolioPage } from './types';
 import { supabase } from '@/lib/supabase-client';
 import { ActivityProvider, useActivity } from '@/lib/activity/ActivityProvider';
-import { isMomentumV2 } from '@/lib/feature-flags';
 
 const isDevBypassEnabled =
   (process.env.NEXT_PUBLIC_DEV_AUTH_BYPASS ?? '').toLowerCase().trim() === 'true';
@@ -41,6 +38,11 @@ const DEFAULT_NAV: PersistedNav = {
   myPortfolioId: null,
 };
 
+function normalizePortfolioPage(value: unknown): PortfolioPage {
+  if (value === 'current-week' || value === 'track-record' || value === 'dashboard') return value;
+  return 'dashboard';
+}
+
 function readPersistedNav(): PersistedNav | null {
   if (typeof window === 'undefined') return null;
   try {
@@ -58,7 +60,7 @@ function readPersistedNav(): PersistedNav | null {
         parsed.currentPage === 'index'
           ? parsed.currentPage
           : 'index',
-      portfolioPage: (parsed.portfolioPage as PortfolioPage) || 'dashboard',
+      portfolioPage: normalizePortfolioPage(parsed.portfolioPage),
       selectedTicker:
         typeof parsed.selectedTicker === 'string' && parsed.selectedTicker.trim()
           ? parsed.selectedTicker.trim().toUpperCase()
@@ -436,101 +438,50 @@ function HomeContent({
   }
 
   if (effectiveMode === 'portfolio') {
-    if (isMomentumV2) {
-      if (portfolioPage === 'dashboard') {
-        return (
-          <>
-            <MomentumPicksDashboard
-              userEmail={userEmail}
-              currentAppMode={effectiveMode}
-              onGoToPortfolio={handleGoToPortfolio}
-              onGoToMyHoldings={handleGoToMyHoldings}
-              onGoToMWS={handleGoToMWS}
-              onSignOut={handleSignOut}
-              onSelectPortfolio={onSelectPortfolioProp}
-            />
-            <ChatDrawer contextRef={{ portfolioPage: 'dashboard' }} />
-          </>
-        );
-      }
-      if (portfolioPage === 'current-week') {
-        return (
-          <>
-            <MomentumCurrentWeekPage
-              userEmail={userEmail}
-              currentAppMode={effectiveMode}
-              onGoToPortfolio={handleGoToPortfolio}
-              onGoToMyHoldings={handleGoToMyHoldings}
-              onGoToMWS={handleGoToMWS}
-              onSignOut={handleSignOut}
-              onBack={onBackToPortfolioDashboard}
-            />
-            <ChatDrawer contextRef={{ portfolioPage }} />
-          </>
-        );
-      }
-      if (portfolioPage === 'track-record') {
-        return (
-          <>
-            <MomentumTrackRecordPage
-              userEmail={userEmail}
-              currentAppMode={effectiveMode}
-              onGoToPortfolio={handleGoToPortfolio}
-              onGoToMyHoldings={handleGoToMyHoldings}
-              onGoToMWS={handleGoToMWS}
-              onSignOut={handleSignOut}
-              onBack={onBackToPortfolioDashboard}
-            />
-            <ChatDrawer contextRef={{ portfolioPage }} />
-          </>
-        );
-      }
-      // Unknown legacy portfolio page under V2 → home
+    if (portfolioPage === 'current-week') {
       return (
         <>
-          <MomentumPicksDashboard
+          <MomentumCurrentWeekPage
             userEmail={userEmail}
             currentAppMode={effectiveMode}
             onGoToPortfolio={handleGoToPortfolio}
             onGoToMyHoldings={handleGoToMyHoldings}
             onGoToMWS={handleGoToMWS}
             onSignOut={handleSignOut}
-            onSelectPortfolio={onSelectPortfolioProp}
+            onBack={onBackToPortfolioDashboard}
           />
-          <ChatDrawer contextRef={{ portfolioPage: 'dashboard' }} />
+          <ChatDrawer contextRef={{ portfolioPage }} />
         </>
       );
     }
-
-    if (portfolioPage === 'dashboard') {
+    if (portfolioPage === 'track-record') {
       return (
         <>
-          <PortfolioDashboardPage
+          <MomentumTrackRecordPage
             userEmail={userEmail}
             currentAppMode={effectiveMode}
             onGoToPortfolio={handleGoToPortfolio}
             onGoToMyHoldings={handleGoToMyHoldings}
             onGoToMWS={handleGoToMWS}
             onSignOut={handleSignOut}
-            onSelectPortfolio={onSelectPortfolioProp}
+            onBack={onBackToPortfolioDashboard}
           />
-          <ChatDrawer contextRef={{ portfolioPage: 'dashboard' }} />
+          <ChatDrawer contextRef={{ portfolioPage }} />
         </>
       );
     }
     return (
       <>
-        <PortfolioDetailPage
-          portfolioPage={portfolioPage as Exclude<PortfolioPage, 'dashboard' | 'current-week' | 'track-record'>}
+        <MomentumPicksDashboard
           userEmail={userEmail}
           currentAppMode={effectiveMode}
           onGoToPortfolio={handleGoToPortfolio}
           onGoToMyHoldings={handleGoToMyHoldings}
           onGoToMWS={handleGoToMWS}
           onSignOut={handleSignOut}
-          onBack={onBackToPortfolioDashboard}
+          onSelectPortfolio={onSelectPortfolioProp}
         />
-        <ChatDrawer contextRef={{ portfolioPage }} />
+        <ChatDrawer contextRef={{ portfolioPage: 'dashboard' }} />
       </>
     );
   }
