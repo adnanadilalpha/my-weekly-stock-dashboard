@@ -36,12 +36,9 @@ export default function TopBar({ currentPage, onMenuClick }: TopBarProps) {
             {meta.title}
           </h1>
           {meta.subtitle ? (
-            <p className="truncate text-[12px] text-muted-foreground md:hidden">{meta.subtitle}</p>
+            <p className="truncate text-[12px] text-muted-foreground md:text-[13px]">{meta.subtitle}</p>
           ) : null}
         </div>
-        {meta.subtitle ? (
-          <p className="ml-auto hidden text-[13px] text-muted-foreground md:block">{meta.subtitle}</p>
-        ) : null}
       </div>
     </header>
   );
