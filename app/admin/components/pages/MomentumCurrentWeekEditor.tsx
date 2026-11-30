@@ -46,9 +46,21 @@ function numberToPriceInput(value: number | null): string {
   return String(rounded);
 }
 
+/** Normalize locale decimal comma so iOS EU keyboards work the same as `.`. */
+function normalizeDecimalText(raw: string): string {
+  return raw.replace(/,/g, '.');
+}
+
+function isDecimalDraft(raw: string): boolean {
+  return raw === '' || /^-?\d*\.?\d*$/.test(raw);
+}
+
 /**
  * Price / open field that allows typing decimals (96.50).
  * Controlled number inputs drop the "." mid-keystroke — keep a draft string while focused.
+ *
+ * iOS: `inputMode="decimal"` still shows a pad with no separator on some devices/locales.
+ * Use text mode so `.` is always reachable, and accept `,` as a decimal too.
  */
 function DecimalInput({
   value,
@@ -70,10 +82,15 @@ function DecimalInput({
 
   return (
     <input
+      type="text"
       className={cellInput}
       value={focused ? draft : numberToPriceInput(value)}
       placeholder={placeholder}
-      inputMode="decimal"
+      inputMode="text"
+      autoComplete="off"
+      autoCorrect="off"
+      spellCheck={false}
+      enterKeyHint="done"
       aria-label={ariaLabel}
       onFocus={() => {
         setFocused(true);
@@ -86,9 +103,9 @@ function DecimalInput({
         setDraft(numberToPriceInput(next));
       }}
       onChange={(e) => {
-        const raw = e.target.value;
+        const raw = normalizeDecimalText(e.target.value);
         // Allow digits, one dot, optional leading minus while typing
-        if (raw !== '' && !/^-?\d*\.?\d*$/.test(raw)) return;
+        if (!isDecimalDraft(raw)) return;
         setDraft(raw);
         if (raw.trim() === '' || raw.trim() === '-' || raw.trim() === '.' || raw.trim() === '-.') {
           onChange(null);
@@ -145,10 +162,15 @@ function PercentInput({
 
   return (
     <input
+      type="text"
       className={cellInput}
       value={focused ? draft : ratioToPctInput(value)}
       placeholder={placeholder}
-      inputMode="decimal"
+      inputMode="text"
+      autoComplete="off"
+      autoCorrect="off"
+      spellCheck={false}
+      enterKeyHint="done"
       aria-label={ariaLabel}
       onFocus={() => {
         setFocused(true);
@@ -161,12 +183,14 @@ function PercentInput({
         setDraft(ratioToPctInput(next));
       }}
       onChange={(e) => {
-        const raw = e.target.value;
+        const raw = normalizeDecimalText(e.target.value);
+        if (!isDecimalDraft(raw)) return;
         setDraft(raw);
         if (raw.trim() === '' || raw.trim() === '-' || raw.trim() === '.' || raw.trim() === '-.') {
           onChange(null);
           return;
         }
+        if (raw.endsWith('.')) return;
         const next = pctInputToRatio(raw);
         if (next != null) onChange(next);
       }}
