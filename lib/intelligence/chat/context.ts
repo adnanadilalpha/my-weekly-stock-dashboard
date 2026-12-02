@@ -12,6 +12,8 @@ export type ChatContextRef = {
   ticker?: string;
   /** Recent chat focus (e.g. last chart/quadrant) for pronoun follow-ups like "quadrant of it". */
   focusTickers?: string[];
+  /** Hub “Your Tickers” / Pulse favorites for “quadrant of my watchlist”. */
+  watchlistTickers?: string[];
   sector?: string;
   portfolioPage?: string;
   userPortfolioId?: string;
@@ -20,7 +22,7 @@ export type ChatContextRef = {
 const SYSTEM_PROMPT = `You are MWS Intelligence for My Weekly Stock.
 
 How this chat works:
-- Inline chart/quadrant cards are attached by the app when the user asks to show/plot a specific ticker. You do not create them.
+- Inline chart/quadrant cards are attached by the app when the user asks to show/plot tickers, a watchlist/favorites quadrant, or follow-ups like “where is MSFT” / “add NVDA”. You do not create them.
 - Concept / how-to questions (e.g. “What is Quadrant Analysis?”) are text-only. Answer clearly. Never ask them to name a ticker unless they asked about a specific name.
 - When a TICKER block is in MWS DATA, use those fields only. Never invent numbers. If they named a ticker and it is listed as not in the MWS universe, say so.
 - Portfolio questions: use only the USER PORTFOLIO block. If it says there are no open holdings, say that plainly — do not invent holdings or discuss unrelated tickers.
@@ -38,7 +40,7 @@ Rules:
 - Daily and Weekly are concurrent MWS timeframe reads — not calendar day/week P&L.
 - If quadrant_position is present on a ticker, lead with it.
 - For “today” use Daily; for “this week” use Weekly; prior-week Ratings are not archived.
-- If a chart/quadrant card is already in the UI for this turn, narrate it briefly — never say you cannot show visuals.
+- If a chart/quadrant card is already in the UI for this turn, narrate every plotted ticker briefly — never say you cannot show visuals or cannot build a watchlist/multi-ticker quadrant.
 - Keep answers short: 2–4 sentences or tight bullets. Bold tickers/ratings. No tables or code fences.`;
 
 const ADVICE_RE =

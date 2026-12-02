@@ -15,12 +15,9 @@ type Props = {
 };
 
 /**
- * MWS brand assets.
- * - mark: `/app_icon.svg` on light, `/mws-mark-white.svg` on dark (white + gold)
+ * MWS brand assets — same mark the dashboard header already uses.
+ * - mark: `/app_icon.svg` on light, `/mws-mark-white.svg` on dark
  * - wordmark: `/logo-on-light.svg` on light, `/logo.svg` on dark
- *
- * Favicon: `app/icon.svg` and metadata icons both mirror `/app_icon.svg`.
- * Do not put a conflicting `public/icon.svg` next to the App Router icon route.
  */
 export function MwsLogo({
   variant = 'mark',

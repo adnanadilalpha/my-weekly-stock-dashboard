@@ -343,7 +343,7 @@ export async function POST(request: Request) {
               <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
                 <tr>
                   <td align="center">
-                    <img src="${appUrl.replace(/\/$/, '')}/logo-on-light.svg" alt="My Weekly Stock" width="220" height="55" style="display: block; margin: 0 auto 12px; max-width: 220px; height: auto; border: 0; background: #ffffff; padding: 10px 14px; border-radius: 10px;" />
+                    <img src="${appUrl.replace(/\/$/, '')}/app_icon.svg" alt="My Weekly Stock" width="72" height="72" style="display: block; margin: 0 auto 12px; width: 72px; height: 72px; border: 0; border-radius: 16px; background: #0a0a0a;" />
                     <p style="margin: 0; color: rgba(255, 255, 255, 0.75); font-size: 15px; font-weight: 400;">Your Stock Market Dashboard</p>
                   </td>
                 </tr>

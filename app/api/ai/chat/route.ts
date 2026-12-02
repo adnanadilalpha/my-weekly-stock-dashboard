@@ -68,13 +68,27 @@ export async function POST(request: Request) {
     ...(contextRef.focusTickers ?? []),
     ...(contextRef.ticker ? [contextRef.ticker] : []),
   ];
+  const watchlistTickers = (contextRef.watchlistTickers ?? [])
+    .map((t) => (typeof t === 'string' ? t.trim().toUpperCase() : ''))
+    .filter(Boolean);
   const t0 = Date.now();
-  // Widgets only from explicit "show chart/quadrant of|for …" (see tools.parseVisualAsk).
-  const widgets: ChatWidget[] = inferWidgetsFromQuestion(message, focusTickers);
+  // Widgets from show/plot quadrant|chart, watchlist asks, and "where is / add" follow-ups.
+  const widgets: ChatWidget[] = inferWidgetsFromQuestion(
+    message,
+    focusTickers,
+    watchlistTickers,
+  );
 
+  // Prefer tickers on attached widgets so the model can narrate every plotted name.
+  const widgetTickers = widgets.flatMap((w) =>
+    w.type === 'quadrant' ? w.tickers : w.type === 'price_chart' ? [w.ticker] : [],
+  );
   const mwsData = await loadMwsDataBlock(
     auth.client,
-    { ...contextRef, focusTickers },
+    {
+      ...contextRef,
+      focusTickers: [...focusTickers, ...widgetTickers],
+    },
     message,
     auth.user.id,
   );

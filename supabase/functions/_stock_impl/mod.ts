@@ -56,6 +56,8 @@ const TICKER_COMPARE_COLS =
 // Fewer than this and we still write price + what we can, but log a warning.
 const MIN_DAILY_CANDLES = 64; // 3-month return + EMA-21
 const MIN_WEEKLY_CANDLES = 30; // 30-week EMA
+/** Below this stored daily bar count, collect does a one-time full price_history seed. */
+const PRICE_HISTORY_FULL_SEED_MIN_DAILY = 60;
 
 const MARKET_SEGMENT_TICKERS = new Set(['SPY', 'QQQ', 'IWM', 'TLT', 'UUP', 'GLD', 'SLV', 'IBIT', 'ETHA', 'USO']);
 const SECTOR_TICKERS = new Set(['XLK', 'XLC', 'SMH', 'XLY', 'XLF', 'XLI', 'XLE', 'XLB', 'XLRE', 'XLU', 'XLV', 'XLP']);
@@ -663,6 +665,9 @@ export function startStockDataEdge(forcedMode: StockEdgeForcedMode = 'auto') {
   let skippedUnchanged = 0;
   let missingHistory = 0;
   let fallbackUsed = 0;
+  let historyFull = 0;
+  let historyLatest = 0;
+  let historySkipped = 0;
   let stoppedForBudget = false;
   const errors: string[] = [];
   updated += importEnriched;
@@ -740,14 +745,13 @@ export function startStockDataEdge(forcedMode: StockEdgeForcedMode = 'auto') {
 
           const unchanged = isTickerPatchUnchanged(row, patch);
           let upErr: { message: string } | null = null;
+          let historyWrite: 'full' | 'latest' | 'skipped' = 'skipped';
           if (unchanged) {
             // Advance session cursor with a tiny write; skip wide-row WAL rewrite.
+            // Skip price_history too — unchanged quote means today's close already matches.
             skippedUnchanged += 1;
+            historySkipped += 1;
             await touchTickerUpdatedAt(db, bucket.table, row.id);
-            // Still refresh today's history bars; RPC no-ops unchanged closes.
-            if (result.history) {
-              await upsertPriceHistory(db, row.ticker, result.history);
-            }
             updated += 1;
           } else {
             const write = await db.from(bucket.table).update(patch).eq('id', row.id);
@@ -756,10 +760,16 @@ export function startStockDataEdge(forcedMode: StockEdgeForcedMode = 'auto') {
               failed += 1;
               errors.push(`${bucket.table}/${row.ticker}: ${upErr.message}`);
               await touchTickerUpdatedAt(db, bucket.table, row.id);
+              historySkipped += 1;
             } else {
               updated += 1;
               if (result.history) {
-                await upsertPriceHistory(db, row.ticker, result.history);
+                historyWrite = await writeCollectPriceHistory(db, row.ticker, result.history);
+                if (historyWrite === 'full') historyFull += 1;
+                else if (historyWrite === 'latest') historyLatest += 1;
+                else historySkipped += 1;
+              } else {
+                historySkipped += 1;
               }
             }
           }
@@ -783,6 +793,7 @@ export function startStockDataEdge(forcedMode: StockEdgeForcedMode = 'auto') {
             spyComparison: patch.daily_vs_spy_comparison ?? null,
             qqqComparison: patch.daily_vs_benchmark_comparison ?? null,
             skippedUnchanged: unchanged,
+            historyWrite,
             dbWriteOk: !upErr,
           });
         } catch (e) {
@@ -822,7 +833,7 @@ export function startStockDataEdge(forcedMode: StockEdgeForcedMode = 'auto') {
   const status: 'ok' | 'partial' | 'error' = failed === 0 ? 'ok' : updated === 0 ? 'error' : 'partial';
   const runDiag =
     [
-      `diag:missing_history=${missingHistory},fallback_used=${fallbackUsed},stopped_for_budget=${stoppedForBudget ? 1 : 0},skipped_unchanged=${skippedUnchanged}`,
+      `diag:missing_history=${missingHistory},fallback_used=${fallbackUsed},stopped_for_budget=${stoppedForBudget ? 1 : 0},skipped_unchanged=${skippedUnchanged},history_full=${historyFull},history_latest=${historyLatest},history_skipped=${historySkipped}`,
       errors.slice(0, 3).join(' | ') || null,
       importMode ? `imported=${imported},skipped=${skipped}` : null,
     ]
@@ -2411,29 +2422,76 @@ function closesToRows(
   return rows;
 }
 
+type PriceHistoryWriteMode = 'full' | 'latest';
+
+/**
+ * Cheap existence check: how many daily bars are already stored for charts.
+ * Used only when collect is about to write history (changed ticker patch).
+ */
+async function countDailyPriceHistory(
+  db: ReturnType<typeof createClient>,
+  ticker: string,
+): Promise<number> {
+  try {
+    const { count, error } = await db
+      .from('price_history')
+      .select('id', { count: 'exact', head: true })
+      .eq('ticker', ticker)
+      .eq('interval', 'daily');
+    if (error) {
+      console.warn('[price_history] count error', { ticker, error: error.message });
+      // Fail open to latest-only so a count glitch cannot trigger a full rewrite storm.
+      return PRICE_HISTORY_FULL_SEED_MIN_DAILY;
+    }
+    return typeof count === 'number' && Number.isFinite(count) ? count : 0;
+  } catch (e) {
+    console.warn('[price_history] count threw', { ticker, err: String(e) });
+    return PRICE_HISTORY_FULL_SEED_MIN_DAILY;
+  }
+}
+
+/**
+ * Collect policy: full seed when thin/missing, otherwise latest daily+weekly only.
+ */
+async function writeCollectPriceHistory(
+  db: ReturnType<typeof createClient>,
+  ticker: string,
+  history: { dailyCloses: number[]; weeklyCloses: number[] },
+): Promise<'full' | 'latest' | 'skipped'> {
+  const storedDaily = await countDailyPriceHistory(db, ticker);
+  const mode: PriceHistoryWriteMode =
+    storedDaily < PRICE_HISTORY_FULL_SEED_MIN_DAILY ? 'full' : 'latest';
+  await upsertPriceHistory(db, ticker, history, mode);
+  return mode;
+}
+
 /**
  * Upsert daily + weekly closes for one ticker into price_history.
+ * `full` = chart seed (252 daily + 78 weekly). `latest` = day/week close only.
  * Fire-and-forget errors so a write failure never stops the main collect run.
  */
 async function upsertPriceHistory(
   db: ReturnType<typeof createClient>,
   ticker: string,
   history: { dailyCloses: number[]; weeklyCloses: number[] },
+  mode: PriceHistoryWriteMode = 'full',
 ): Promise<void> {
   try {
     const anchor = new Date();
-    const dailyRows  = closesToRows(ticker, history.dailyCloses,  'daily',  anchor, 252);
-    const weeklyRows = closesToRows(ticker, history.weeklyCloses, 'weekly', anchor, 78);
+    const dailyMax = mode === 'latest' ? 1 : 252;
+    const weeklyMax = mode === 'latest' ? 1 : 78;
+    const dailyRows = closesToRows(ticker, history.dailyCloses, 'daily', anchor, dailyMax);
+    const weeklyRows = closesToRows(ticker, history.weeklyCloses, 'weekly', anchor, weeklyMax);
     const rows = [...dailyRows, ...weeklyRows];
     if (rows.length === 0) return;
     // Conditional upsert: conflict updates only when close actually changes
     // (avoids rewriting unchanged bars + their index/WAL work on every collect).
     const { error } = await db.rpc('upsert_price_history', { p_rows: rows });
     if (error) {
-      console.warn('[price_history] upsert error', { ticker, error: error.message });
+      console.warn('[price_history] upsert error', { ticker, mode, error: error.message });
     }
   } catch (e) {
-    console.warn('[price_history] upsert threw', { ticker, err: String(e) });
+    console.warn('[price_history] upsert threw', { ticker, mode, err: String(e) });
   }
 }
 

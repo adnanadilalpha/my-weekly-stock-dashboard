@@ -82,8 +82,8 @@ export function AuthScreen({ onAuthSuccess }: AuthScreenProps) {
         <Card className="border-0 shadow-xl bg-white/80 backdrop-blur-sm">
           <CardHeader className="space-y-2 sm:space-y-3 text-center pb-4 sm:pb-6">
             <div className="mb-2 flex justify-center">
-              <div className="rounded-2xl bg-white p-3 shadow-lg sm:p-4">
-                <MwsLogo variant="wordmark" className="h-10 w-auto max-w-[220px] sm:h-12" />
+              <div className="rounded-2x p-2 sm:p-3">
+                <MwsLogo variant="mark" className="h-14 w-14 rounded-xl sm:h-16 sm:w-16" />
               </div>
             </div>
             <CardTitle className="text-xl sm:text-2xl font-bold text-slate-900">

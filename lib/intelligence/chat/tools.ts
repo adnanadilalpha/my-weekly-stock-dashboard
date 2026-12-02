@@ -250,16 +250,98 @@ function isPronounClause(clause: string): boolean {
   return /^\s*(it|its|this|that|them|same)\b/i.test(clause.trim());
 }
 
+/** "my watchlist" / "your tickers" / favorites — resolve from hub prefs, not English tokens. */
+function isWatchlistClause(clause: string): boolean {
+  const c = clause.trim();
+  if (!c) return false;
+  return (
+    /\b(?:my|our|the)?\s*(?:watch\s*-?\s*list|watchlist|favorites?|favourites?|pulse\s+favorites?)\b/i.test(
+      c,
+    ) ||
+    /\b(?:my|our|your)\s+tickers?\b/i.test(c) ||
+    /^(?:watch\s*-?\s*list|watchlist|favorites?|favourites?)$/i.test(c)
+  );
+}
+
+/** English joiners / visual-ask words that look like tickers after fuzzy correction. */
+const CLAUSE_SKIPWORDS = new Set([
+  'and',
+  'or',
+  'vs',
+  'versus',
+  'with',
+  'using',
+  'plus',
+  'also',
+  'then',
+  'the',
+  'a',
+  'an',
+  'of',
+  'for',
+  'to',
+  'on',
+  'in',
+  'into',
+  'onto',
+  'me',
+  'my',
+  'our',
+  'your',
+  'both',
+  'all',
+  'two',
+  'three',
+  'stock',
+  'stocks',
+  'ticker',
+  'tickers',
+  'name',
+  'names',
+  'show',
+  'plot',
+  'display',
+  'render',
+  'create',
+  'build',
+  'make',
+  'compare',
+  'comparison',
+  'quadrant',
+  'analysis',
+  'chart',
+  'price',
+  'please',
+  'thanks',
+  'thank',
+  'explain',
+  'tell',
+  'describe',
+  'where',
+  'what',
+  'how',
+  'about',
+  'add',
+  'put',
+  'include',
+  'watchlist',
+  'favorites',
+  'favourites',
+]);
+
 /**
  * Parse tickers only from an explicit of/for clause — never scan the whole sentence.
  * Stops before trailing English ("and explain…", "please", "now").
+ * Keep "AAPL and MSFT" intact — only cut on "and <verb…>", not ticker-joining "and".
  */
 function tickersFromOfForClause(clause: string): string[] {
   const head = clause
-    .split(/\b(?:and|please|thanks|thank you)\b/i)[0]
+    .split(
+      /\b(?:and\s+(?:explain|tell|describe|narrate|summarize|show|say)|please|thanks|thank you)\b/i,
+    )[0]
     .replace(/\bnow\b/gi, ' ')
     .trim();
-  if (!head || isPronounClause(head)) return [];
+  if (!head || isPronounClause(head) || isWatchlistClause(head)) return [];
 
   const found: string[] = [];
   for (const m of head.matchAll(/\$([A-Za-z][A-Za-z0-9.\-]{0,11})/g)) {
@@ -267,6 +349,7 @@ function tickersFromOfForClause(clause: string): string[] {
   }
   for (const m of head.matchAll(/\b([A-Za-z][A-Za-z0-9.\-]{0,11})\b/g)) {
     const raw = m[1];
+    if (CLAUSE_SKIPWORDS.has(raw.toLowerCase())) continue;
     const alias = VISUAL_ALIASES[raw.toLowerCase()];
     found.push(alias ?? raw);
   }
@@ -278,29 +361,94 @@ type VisualAsk =
   | { kind: 'chart'; clause: string; weekly: boolean }
   | null;
 
-/** Only explicit show/plot … chart|quadrant of|for … — concept questions return null. */
+function mentionsQuadrant(question: string): boolean {
+  return /\bquadrant(?:\s+analysis)?\b/i.test(question);
+}
+
+/** Pull ticker-like tokens from any free-text span (multi-ticker safe). */
+function tickersFromText(span: string): string[] {
+  return tickersFromOfForClause(span);
+}
+
+/**
+ * Explicit visual asks — of/for/with, or tickers right after "quadrant",
+ * or "AAPL MSFT quadrant".
+ */
 function parseVisualAsk(question: string): VisualAsk {
   const q = question.trim();
   if (!q) return null;
 
   const quad =
     q.match(
-      /\b(?:show|plot|display|render|create|build|make)\b[\s\S]{0,80}?\bquadrant(?:\s+analysis)?\b[\s\S]{0,40}?\b(?:of|for)\s+(.+)$/i,
-    ) || q.match(/\bquadrant(?:\s+analysis)?\b\s+(?:of|for)\s+(.+)$/i);
-  if (quad?.[1]) return { kind: 'quadrant', clause: quad[1] };
+      /\b(?:show|plot|display|render|create|build|make)\b[\s\S]{0,80}?\bquadrant(?:\s+analysis)?\b[\s\S]{0,40}?\b(?:of|for|with|using)\s+(.+)$/i,
+    ) ||
+    q.match(/\bquadrant(?:\s+analysis)?\b\s+(?:of|for|with|using)\s+(.+)$/i) ||
+    // "show/build quadrant AAPL MSFT" (no of/for)
+    q.match(
+      /\b(?:show|plot|display|render|create|build|make)\b[\s\S]{0,40}?\bquadrant(?:\s+analysis)?\b\s+(.+)$/i,
+    );
+  if (quad?.[1] && !/^(?:the|a|an|this|that)\s*$/i.test(quad[1].trim())) {
+    return { kind: 'quadrant', clause: quad[1] };
+  }
+
+  // "AAPL and MSFT quadrant" — not "put/add MSFT on the quadrant" (those are follow-ups)
+  const trailing = q.match(/^(.+?)\bquadrant(?:\s+analysis)?\b\s*$/i);
+  if (
+    trailing?.[1] &&
+    !/^(?:the|a|an|this|that)\s*$/i.test(trailing[1].trim()) &&
+    !/^\s*(?:add|put|include|plot|where|compare)\b/i.test(trailing[1])
+  ) {
+    return { kind: 'quadrant', clause: trailing[1] };
+  }
 
   const chart =
     q.match(
-      /\b(?:show|plot|display|render|create|build|make)\b[\s\S]{0,80}?\b(?:price\s*)?chart\b[\s\S]{0,40}?\b(?:of|for)\s+(.+)$/i,
-    ) || q.match(/\b(?:price\s*)?chart\b\s+(?:of|for)\s+(.+)$/i);
+      /\b(?:show|plot|display|render|create|build|make)\b[\s\S]{0,80}?\b(?:price\s*)?chart\b[\s\S]{0,40}?\b(?:of|for|with)\s+(.+)$/i,
+    ) || q.match(/\b(?:price\s*)?chart\b\s+(?:of|for|with)\s+(.+)$/i);
   if (chart?.[1]) {
     return { kind: 'chart', clause: chart[1], weekly: /\bweekly\b/i.test(q) };
   }
   return null;
 }
 
+/**
+ * Follow-ups that should refresh/extend a quadrant card instead of text-only:
+ * "where is MSFT", "add NVDA", "what about MSFT", "compare with MSFT", "vs MSFT".
+ */
+function parseQuadrantFollowUp(question: string): string[] {
+  const q = question.trim();
+  if (!q || parseVisualAsk(q)) return [];
+
+  const where = q.match(/\bwhere\s+(?:is|are)\s+(.+)$/i);
+  if (where?.[1]) return tickersFromText(where[1]);
+
+  const addOnQuad = q.match(
+    /\b(?:add|put|include|plot|compare)\b[\s\S]{0,80}?\b(?:on|to|in|onto|with|vs|versus)?\s*(?:the\s+)?quadrant\b/i,
+  );
+  if (addOnQuad) {
+    return tickersFromText(q);
+  }
+
+  const addTickers = q.match(/^\s*(?:add|put|include)\s+(.+)$/i);
+  if (addTickers?.[1] && !/\bholdings?\b/i.test(addTickers[1])) {
+    return tickersFromText(addTickers[1]);
+  }
+
+  // "what about MSFT", "how about MSFT", "and MSFT", "also MSFT", "vs MSFT", "compare MSFT"
+  const soft = q.match(
+    /^(?:what\s+about|how\s+about|and|also|plus|vs\.?|versus|compare(?:\s+(?:to|with|vs\.?|versus))?)\s+(.+)$/i,
+  );
+  if (soft?.[1]) return tickersFromText(soft[1]);
+
+  return [];
+}
+
 export function questionWantsVisual(question: string): boolean {
-  return parseVisualAsk(question) != null;
+  if (parseVisualAsk(question) != null) return true;
+  if (parseQuadrantFollowUp(question).length > 0) return true;
+  // Multi-ticker + "quadrant" anywhere (e.g. "compare AAPL and MSFT on quadrant")
+  if (mentionsQuadrant(question) && tickersFromText(question).length >= 1) return true;
+  return false;
 }
 
 export function hasTickerPronoun(question: string): boolean {
@@ -309,26 +457,67 @@ export function hasTickerPronoun(question: string): boolean {
 }
 
 /**
- * Attach chart/quadrant widgets only for explicit "show X of/for TICKER" asks.
- * Concept questions ("what is Quadrant Analysis") never match — no stopword lists needed.
+ * Attach chart/quadrant widgets for visual asks, watchlist, multi-ticker phrasing,
+ * and follow-ups like "where is MSFT" / "what about NVDA".
  */
 export function inferWidgetsFromQuestion(
   question: string,
   fallbackTickers: string[] = [],
+  watchlistTickers: string[] = [],
 ): ChatWidget[] {
   const ask = parseVisualAsk(question);
-  if (!ask) return [];
-
-  let tickers = tickersFromOfForClause(ask.clause);
-  if (tickers.length === 0 && isPronounClause(ask.clause)) {
-    tickers = uniqTickers(fallbackTickers, MAX_QUADRANT_TICKERS);
+  if (ask) {
+    let tickers: string[] = [];
+    if (ask.kind === 'quadrant' && isWatchlistClause(ask.clause)) {
+      tickers = uniqTickers(watchlistTickers, MAX_QUADRANT_TICKERS);
+    } else {
+      tickers = tickersFromOfForClause(ask.clause);
+      if (tickers.length === 0 && isPronounClause(ask.clause)) {
+        tickers = uniqTickers(fallbackTickers, MAX_QUADRANT_TICKERS);
+      }
+      // "build a quadrant with AAPL and MSFT" — also scan full question if clause was thin
+      if (ask.kind === 'quadrant' && tickers.length < 2) {
+        const fromFull = tickersFromText(question);
+        if (fromFull.length > tickers.length) tickers = fromFull;
+      }
+    }
+    if (tickers.length === 0) return [];
+    if (ask.kind === 'quadrant') {
+      return [{ type: 'quadrant', tickers }];
+    }
+    return [
+      { type: 'price_chart', ticker: tickers[0], interval: ask.weekly ? 'weekly' : 'daily' },
+    ];
   }
-  if (tickers.length === 0) return [];
 
-  if (ask.kind === 'quadrant') {
-    return [{ type: 'quadrant', tickers }];
+  const follow = parseQuadrantFollowUp(question);
+  if (follow.length > 0) {
+    const merged = uniqTickers([...fallbackTickers, ...follow], MAX_QUADRANT_TICKERS);
+    if (merged.length === 0) return [];
+    return [{ type: 'quadrant', tickers: merged }];
   }
-  return [{ type: 'price_chart', ticker: tickers[0], interval: ask.weekly ? 'weekly' : 'daily' }];
+
+  // Fallback: any quadrant mention with named tickers (compare / plot / show both)
+  if (mentionsQuadrant(question)) {
+    const named = tickersFromText(question);
+    if (named.length >= 2) {
+      return [{ type: 'quadrant', tickers: uniqTickers(named, MAX_QUADRANT_TICKERS) }];
+    }
+    if (named.length === 1) {
+      const merged = uniqTickers([...fallbackTickers, ...named], MAX_QUADRANT_TICKERS);
+      return [{ type: 'quadrant', tickers: merged }];
+    }
+    if (isWatchlistClause(question) && watchlistTickers.length > 0) {
+      return [
+        {
+          type: 'quadrant',
+          tickers: uniqTickers(watchlistTickers, MAX_QUADRANT_TICKERS),
+        },
+      ];
+    }
+  }
+
+  return [];
 }
 
 export function mergeWidgets(primary: ChatWidget[], fallback: ChatWidget[]): ChatWidget[] {
