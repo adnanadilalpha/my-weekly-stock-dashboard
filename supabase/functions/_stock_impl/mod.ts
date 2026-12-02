@@ -45,9 +45,8 @@ const IMPORT_BATCH_SIZE = 20;
 const COLLECTION_BATCH_SIZE = 20;
 const RUN_BUDGET_MS = 110_000; // keep well below ~150s gateway limits on free plan
 const RUN_BUDGET_RESERVE_MS = 12_000;
-const COLLECT_LOCK_JOB = 'collect-stock-data';
-/** Steal lock only if the holder has not heartbeated (crashed worker). */
-const COLLECT_LOCK_STALE_SECONDS = 180;
+/** Short per-job lease; crashed workers are requeued after this window. */
+const COLLECT_JOB_LEASE_SECONDS = 180;
 /** Columns used to detect no-op ticker updates (skip wide-row WAL writes). */
 const TICKER_COMPARE_COLS =
   'daily_current_price, daily_trend_score, weekly_trend_score, daily_rating, weekly_rating';
@@ -236,13 +235,8 @@ export function startStockDataEdge(forcedMode: StockEdgeForcedMode = 'auto') {
   let importFromCandidatesMode = false;
   let importLimit = MAX_TICKERS_PER_RUN;
   let runLogId: number | null = null;
-  // Session timestamp: set on first run, passed through every chained batch.
-  // Only tickers with updated_at < sessionStartedAt are eligible for this session,
-  // ensuring the chain stops naturally once all stale tickers are refreshed.
-  let sessionStartedAt: string = new Date().toISOString();
-  let collectSessionId: string | null = null;
-  let holdsCollectLock = false;
   let targetTickers: string[] | null = null;
+  const workerId = crypto.randomUUID();
 
   // --- Auth -----------------------------------------------------------------
   const secret = Deno.env.get('EDGE_FN_SECRET');
@@ -282,14 +276,6 @@ export function startStockDataEdge(forcedMode: StockEdgeForcedMode = 'auto') {
     if (typeof (body as { preferred_provider?: unknown }).preferred_provider === 'string') {
       const p = String((body as { preferred_provider: string }).preferred_provider).trim().toLowerCase();
       if (p) preferredProvider = p;
-    }
-    if (typeof (body as { session_started_at?: unknown }).session_started_at === 'string') {
-      const v = String((body as { session_started_at: string }).session_started_at).trim();
-      if (v) sessionStartedAt = v;
-    }
-    if (typeof (body as { collect_session_id?: unknown }).collect_session_id === 'string') {
-      const v = String((body as { collect_session_id: string }).collect_session_id).trim();
-      if (v) collectSessionId = v.slice(0, 80);
     }
     importFromCandidatesMode = Boolean((body as { import_from_candidates?: unknown }).import_from_candidates);
     if (Array.isArray((body as { target_tickers?: unknown }).target_tickers)) {
@@ -527,70 +513,9 @@ export function startStockDataEdge(forcedMode: StockEdgeForcedMode = 'auto') {
     }
   }
 
-  // --- Collect mutex (prevent overlapping hourly sessions thrashing Disk IO) -
-  // Cron was starting a new full-universe session every hour while prior chains
-  // were still running (observed concurrency 2–3), rewriting ~2k tickers nonstop.
-  const needsCollectLock = !importMode && !importFromCandidatesMode && !targetTickers;
-  if (needsCollectLock) {
-    if (triggeredBy === 'chain') {
-      if (!collectSessionId) {
-        return new Response(JSON.stringify({ error: 'collect_session_id required for chain.' }), { status: 400 });
-      }
-      const hb = await heartbeatCollectLock(db, collectSessionId);
-      if (!hb) {
-        console.warn('[collect-lock] lost lock, aborting chain', { collectSessionId });
-        return new Response(JSON.stringify({ status: 'skipped', reason: 'collect_lock_lost' }), {
-          headers: { 'content-type': 'application/json' },
-        });
-      }
-      holdsCollectLock = true;
-    } else {
-      collectSessionId = collectSessionId || crypto.randomUUID();
-      const acquired = await tryAcquireCollectLock(db, collectSessionId, {
-        triggered_by: triggeredBy,
-        session_started_at: sessionStartedAt,
-      });
-      if (!acquired) {
-        console.warn('[collect-lock] skipped — another collect session is active', { triggeredBy });
-        await logRun(db, {
-          provider: primary.name,
-          status: 'ok',
-          error: 'skipped: collect session already running (disk IO guard)',
-          triggeredBy,
-          durationMs: Date.now() - started,
-          tickersUpdated: 0,
-          tickersFailed: 0,
-        });
-        return new Response(
-          JSON.stringify({ status: 'skipped', reason: 'collect_session_active' }),
-          { headers: { 'content-type': 'application/json' } },
-        );
-      }
-      holdsCollectLock = true;
-    }
-
-    // One api_health_log row per session (not per chained batch).
-    if (!runLogId) {
-      runLogId = await createRunLog(db, {
-        provider: primary.name,
-        triggeredBy,
-        status: 'partial',
-        error: `__progress__${JSON.stringify({
-          type: 'progress',
-          mode: 'collect',
-          phase: 'session-start',
-          done: 0,
-          total: 0,
-          percent: 0,
-          heartbeat_at: Date.now(),
-          collect_session_id: collectSessionId,
-          session_started_at: sessionStartedAt,
-        })}`,
-      });
-    }
-  }
-
-  // --- Load tickers ---------------------------------------------------------
+  // --- Queue-based collect (short job leases; no multi-hour global lock) -----
+  // Cron/admin enqueue stale or targeted tickers; this invocation claims a
+  // batch with SKIP LOCKED, processes, completes, then self-chains if pending.
   type Row = {
     id: string;
     ticker: string;
@@ -602,49 +527,104 @@ export function startStockDataEdge(forcedMode: StockEdgeForcedMode = 'auto') {
     daily_rating?: string | null;
     weekly_rating?: string | null;
   };
-  const tickers: { table: TickerTable; rows: Row[] }[] = [];
-  let totalLoaded = 0;
+  type QueueJob = {
+    id: number;
+    source_table: TickerTable;
+    source_id: string;
+    ticker: string;
+    priority: number;
+    attempts: number;
+  };
 
+  const requeued = await collectQueueRequeueExpired(db);
+  let enqueued = 0;
   if (targetTickers && targetTickers.length > 0) {
-    // Targeted update: look up only the specified tickers across all tables
-    console.info('[load-tickers] targeted mode', { tickers: targetTickers });
-    for (const table of TICKER_TABLES) {
-      const selectCols =
-        table === 'mega_caps' || table === 'other_stocks'
-          ? `id, ticker, updated_at, sector_etf, ${TICKER_COMPARE_COLS}`
-          : `id, ticker, updated_at, ${TICKER_COMPARE_COLS}`;
-      const { data, error } = await db
-        .from(table)
-        .select(selectCols)
-        .in('ticker', targetTickers);
-      if (error) { console.error('[load-tickers] failed for', table, error.message); continue; }
-      const rows = (data ?? []).filter((r) => typeof r.ticker === 'string' && r.ticker.length > 0) as Row[];
-      if (rows.length > 0) tickers.push({ table, rows });
-      totalLoaded += rows.length;
+    enqueued = await collectQueueEnqueueTickers(db, targetTickers);
+    console.info('[collect-queue] targeted enqueue', { tickers: targetTickers, enqueued, requeued });
+  } else if (triggeredBy !== 'chain') {
+    // Chains only drain; cron/admin refresh the stale set each wave start.
+    enqueued = await collectQueueEnqueueStale(db);
+    console.info('[collect-queue] stale enqueue', { enqueued, requeued });
+  } else if (requeued > 0) {
+    console.info('[collect-queue] requeued expired leases', { requeued });
+  }
+
+  if (!runLogId && !importMode) {
+    const statsPreview = await collectQueueStats(db);
+    runLogId = await createRunLog(db, {
+      provider: primary.name,
+      triggeredBy,
+      status: 'partial',
+      error: `__progress__${JSON.stringify({
+        type: 'progress',
+        mode: 'collect',
+        phase: 'queue-start',
+        done: 0,
+        total: statsPreview.pending + statsPreview.leased,
+        percent: 0,
+        heartbeat_at: Date.now(),
+        worker_id: workerId,
+        queue: statsPreview,
+      })}`,
+    });
+  }
+
+  const claimed = await collectQueueClaim(db, {
+    limit: MAX_TICKERS_PER_RUN,
+    workerId,
+    leaseSeconds: COLLECT_JOB_LEASE_SECONDS,
+  });
+  const queueStatsStart = await collectQueueStats(db);
+  console.info('[collect-queue] claimed', {
+    count: claimed.length,
+    workerId,
+    queue: queueStatsStart,
+  });
+
+  // Hydrate ticker rows for claimed jobs (compare cols for unchanged skip).
+  const tickers: { table: TickerTable; rows: Array<Row & { queueJobId: number }> }[] = [];
+  let totalLoaded = 0;
+  const byTable = new Map<TickerTable, QueueJob[]>();
+  for (const job of claimed) {
+    const list = byTable.get(job.source_table) ?? [];
+    list.push(job);
+    byTable.set(job.source_table, list);
+  }
+  for (const table of TICKER_TABLES) {
+    const jobs = byTable.get(table);
+    if (!jobs || jobs.length === 0) continue;
+    const selectCols =
+      table === 'mega_caps' || table === 'other_stocks'
+        ? `id, ticker, updated_at, sector_etf, ${TICKER_COMPARE_COLS}`
+        : `id, ticker, updated_at, ${TICKER_COMPARE_COLS}`;
+    const ids = jobs.map((j) => j.source_id);
+    const { data, error } = await db.from(table).select(selectCols).in('id', ids);
+    if (error) {
+      console.error('[load-tickers] failed for', table, error.message);
+      for (const job of jobs) {
+        await collectQueueComplete(db, job.id, workerId, false, error.message);
+      }
+      continue;
     }
-  } else {
-    for (const table of TICKER_TABLES) {
-      if (totalLoaded >= MAX_TICKERS_PER_RUN) break;
-      const remaining = MAX_TICKERS_PER_RUN - totalLoaded;
-      const selectCols =
-        table === 'mega_caps' || table === 'other_stocks'
-          ? `id, ticker, updated_at, sector_etf, ${TICKER_COMPARE_COLS}`
-          : `id, ticker, updated_at, ${TICKER_COMPARE_COLS}`;
-      const { data, error } = await db
-        .from(table)
-        .select(selectCols)
-        .lt('updated_at', sessionStartedAt)
-        .order('updated_at', { ascending: true })
-        .limit(remaining);
-      if (error) {
-        console.error('[load-tickers] failed for', table, error.message);
+    const byId = new Map<string, Row>();
+    for (const r of (data ?? []) as Row[]) {
+      if (typeof r.id === 'string') byId.set(r.id, r);
+    }
+    const rows: Array<Row & { queueJobId: number }> = [];
+    for (const job of jobs) {
+      const row = byId.get(job.source_id);
+      if (!row || typeof row.ticker !== 'string' || !row.ticker) {
+        await collectQueueComplete(db, job.id, workerId, false, 'source_row_missing');
         continue;
       }
-      const rows = (data ?? []).filter((r) => typeof r.ticker === 'string' && r.ticker.length > 0) as Row[];
-      totalLoaded += rows.length;
+      rows.push({ ...row, queueJobId: job.id });
+    }
+    if (rows.length > 0) {
       tickers.push({ table, rows });
+      totalLoaded += rows.length;
     }
   }
+
   await updateRunProgress(db, {
     runLogId,
     mode,
@@ -652,7 +632,7 @@ export function startStockDataEdge(forcedMode: StockEdgeForcedMode = 'auto') {
     triggeredBy,
     startedAt: started,
     done: 0,
-    total: totalLoaded,
+    total: Math.max(totalLoaded, queueStatsStart.pending + queueStatsStart.leased + totalLoaded),
     updated: importEnriched,
     failed: importFailed,
     imported,
@@ -673,145 +653,154 @@ export function startStockDataEdge(forcedMode: StockEdgeForcedMode = 'auto') {
   updated += importEnriched;
   failed += importFailed;
   let processed = 0;
+  const unfinishedJobIds: number[] = [];
 
   collect_loop:
   for (const bucket of tickers) {
     for (let i = 0; i < bucket.rows.length; i += COLLECTION_BATCH_SIZE) {
       const rows = bucket.rows.slice(i, i + COLLECTION_BATCH_SIZE);
-      for (const row of rows) {
+      for (let ri = 0; ri < rows.length; ri++) {
+        const row = rows[ri];
         if (shouldStopForBudget(started)) {
           stoppedForBudget = true;
-          console.warn('[collect] budget reached, stopping early to chain safely', {
+          unfinishedJobIds.push(row.queueJobId);
+          for (let j = ri + 1; j < rows.length; j++) unfinishedJobIds.push(rows[j].queueJobId);
+          const absIdx = bucket.rows.indexOf(row);
+          for (let j = absIdx + 1; j < bucket.rows.length; j++) {
+            const id = bucket.rows[j].queueJobId;
+            if (!unfinishedJobIds.includes(id)) unfinishedJobIds.push(id);
+          }
+          const bucketIdx = tickers.indexOf(bucket);
+          for (let b = bucketIdx + 1; b < tickers.length; b++) {
+            for (const r of tickers[b].rows) unfinishedJobIds.push(r.queueJobId);
+          }
+          console.warn('[collect] budget reached, releasing unfinished leases', {
             processed,
             totalLoaded,
+            releaseCount: unfinishedJobIds.length,
             elapsedMs: Date.now() - started,
           });
           break collect_loop;
         }
+        let jobOk = false;
+        let jobErr: string | null = null;
         try {
-          console.info('[collect:start]', { table: bucket.table, ticker: row.ticker });
+          console.info('[collect:start]', { table: bucket.table, ticker: row.ticker, jobId: row.queueJobId });
           const result = await fetchTickerWithFallback(sortedProviders, row.ticker, callDelayMs);
           if (!result) {
             failed += 1;
+            jobErr = 'quote_unavailable';
             errors.push(`${bucket.table}/${row.ticker}: quote_unavailable`);
             console.warn('[collect:fail] QUOTE_UNAVAILABLE', { table: bucket.table, ticker: row.ticker });
-            // Advance updated_at so failed tickers don't permanently block the
-            // oldest-first queue and get retried on every chained batch.
             await touchTickerUpdatedAt(db, bucket.table, row.id);
-            processed += 1;
-            continue;
-          }
-          if (!result.history) {
-            missingHistory += 1;
-            console.warn('[collect] no history', {
+            // Count as done for this wave so soft quote failures do not pin the lease.
+            jobOk = true;
+          } else {
+            if (!result.history) {
+              missingHistory += 1;
+              console.warn('[collect] no history', {
+                table: bucket.table,
+                ticker: row.ticker,
+                quoteProvider: result.quoteProvider,
+              });
+            } else {
+              const dLen = result.history.dailyCloses.length;
+              const wLen = result.history.weeklyCloses.length;
+              if (dLen < MIN_DAILY_CANDLES) {
+                console.warn('[collect] thin daily history', { ticker: row.ticker, daily: dLen, needed: MIN_DAILY_CANDLES });
+              }
+              if (wLen < MIN_WEEKLY_CANDLES) {
+                console.warn('[collect] thin weekly history', { ticker: row.ticker, weekly: wLen, needed: MIN_WEEKLY_CANDLES });
+              }
+            }
+            if (result.quoteProvider !== result.historyProvider && result.historyProvider) {
+              fallbackUsed += 1;
+            }
+            const rowSectorEtf =
+              typeof row.sector_etf === 'string' && row.sector_etf.trim()
+                ? row.sector_etf.trim().toUpperCase()
+                : null;
+            const patch = buildUpdatePatch(
+              result,
+              params,
+              ratingLabels,
+              performanceLabels,
+              trendTemplates,
+              benchmarks,
+              bucket.table,
+              row.ticker,
+              rowSectorEtf,
+            );
+            if (bucket.table === 'mega_caps') {
+              const etf = MEGA_CAP_SECTOR_ETF[row.ticker];
+              if (etf) (patch as Record<string, unknown>).sector_etf = etf;
+            }
+
+            const unchanged = isTickerPatchUnchanged(row, patch);
+            let upErr: { message: string } | null = null;
+            let historyWrite: 'full' | 'latest' | 'skipped' = 'skipped';
+            if (unchanged) {
+              skippedUnchanged += 1;
+              historySkipped += 1;
+              await touchTickerUpdatedAt(db, bucket.table, row.id);
+              updated += 1;
+              jobOk = true;
+            } else {
+              const write = await db.from(bucket.table).update(patch).eq('id', row.id);
+              upErr = write.error;
+              if (upErr) {
+                failed += 1;
+                jobErr = upErr.message;
+                errors.push(`${bucket.table}/${row.ticker}: ${upErr.message}`);
+                await touchTickerUpdatedAt(db, bucket.table, row.id);
+                historySkipped += 1;
+                jobOk = false;
+              } else {
+                updated += 1;
+                jobOk = true;
+                if (result.history) {
+                  historyWrite = await writeCollectPriceHistory(db, row.ticker, result.history);
+                  if (historyWrite === 'full') historyFull += 1;
+                  else if (historyWrite === 'latest') historyLatest += 1;
+                  else historySkipped += 1;
+                } else {
+                  historySkipped += 1;
+                }
+              }
+            }
+            console.info('[collect]', {
               table: bucket.table,
               ticker: row.ticker,
               quoteProvider: result.quoteProvider,
+              historyProvider: result.historyProvider ?? null,
+              price: result.quote.currentPrice,
+              dailyCandles: result.history?.dailyCloses.length ?? 0,
+              weeklyCandles: result.history?.weeklyCloses.length ?? 0,
+              high52w: result.history?.high52w ?? null,
+              ret1m: typeof patch.daily_1m_percent === 'number' ? Number(patch.daily_1m_percent.toFixed(4)) : null,
+              ret3m: typeof patch.daily_3m_percent === 'number' ? Number(patch.daily_3m_percent.toFixed(4)) : null,
+              vs1yHigh: typeof patch.daily_vs_1y_high === 'number' ? Number(patch.daily_vs_1y_high.toFixed(4)) : null,
+              dailyScore: patch.daily_trend_score ?? null,
+              dailyRating: patch.daily_rating ?? null,
+              weeklyScore: patch.weekly_trend_score ?? null,
+              weeklyRating: patch.weekly_rating ?? null,
+              spyComparison: patch.daily_vs_spy_comparison ?? null,
+              qqqComparison: patch.daily_vs_benchmark_comparison ?? null,
+              skippedUnchanged: unchanged,
+              historyWrite,
+              dbWriteOk: !upErr,
             });
-          } else {
-            // Guard: log when history is thin so you can diagnose sparse tickers.
-            const dLen = result.history.dailyCloses.length;
-            const wLen = result.history.weeklyCloses.length;
-            if (dLen < MIN_DAILY_CANDLES) {
-              console.warn('[collect] thin daily history', { ticker: row.ticker, daily: dLen, needed: MIN_DAILY_CANDLES });
-            }
-            if (wLen < MIN_WEEKLY_CANDLES) {
-              console.warn('[collect] thin weekly history', { ticker: row.ticker, weekly: wLen, needed: MIN_WEEKLY_CANDLES });
-            }
           }
-          if (result.quoteProvider !== result.historyProvider && result.historyProvider) {
-            fallbackUsed += 1;
-          }
-          const rowSectorEtf =
-            typeof row.sector_etf === 'string' && row.sector_etf.trim()
-              ? row.sector_etf.trim().toUpperCase()
-              : null;
-          const patch = buildUpdatePatch(
-            result,
-            params,
-            ratingLabels,
-            performanceLabels,
-            trendTemplates,
-            benchmarks,
-            bucket.table,
-            row.ticker,
-            rowSectorEtf,
-          );
-          // Keep sector_etf current for mega_caps on every collect cycle (hardcoded, no extra API call).
-          if (bucket.table === 'mega_caps') {
-            const etf = MEGA_CAP_SECTOR_ETF[row.ticker];
-            if (etf) (patch as Record<string, unknown>).sector_etf = etf;
-          }
-
-          const unchanged = isTickerPatchUnchanged(row, patch);
-          let upErr: { message: string } | null = null;
-          let historyWrite: 'full' | 'latest' | 'skipped' = 'skipped';
-          if (unchanged) {
-            // Advance session cursor with a tiny write; skip wide-row WAL rewrite.
-            // Skip price_history too — unchanged quote means today's close already matches.
-            skippedUnchanged += 1;
-            historySkipped += 1;
-            await touchTickerUpdatedAt(db, bucket.table, row.id);
-            updated += 1;
-          } else {
-            const write = await db.from(bucket.table).update(patch).eq('id', row.id);
-            upErr = write.error;
-            if (upErr) {
-              failed += 1;
-              errors.push(`${bucket.table}/${row.ticker}: ${upErr.message}`);
-              await touchTickerUpdatedAt(db, bucket.table, row.id);
-              historySkipped += 1;
-            } else {
-              updated += 1;
-              if (result.history) {
-                historyWrite = await writeCollectPriceHistory(db, row.ticker, result.history);
-                if (historyWrite === 'full') historyFull += 1;
-                else if (historyWrite === 'latest') historyLatest += 1;
-                else historySkipped += 1;
-              } else {
-                historySkipped += 1;
-              }
-            }
-          }
-          // Detailed per-ticker log so you can see exactly what was fetched and computed.
-          console.info('[collect]', {
-            table: bucket.table,
-            ticker: row.ticker,
-            quoteProvider: result.quoteProvider,
-            historyProvider: result.historyProvider ?? null,
-            price: result.quote.currentPrice,
-            dailyCandles: result.history?.dailyCloses.length ?? 0,
-            weeklyCandles: result.history?.weeklyCloses.length ?? 0,
-            high52w: result.history?.high52w ?? null,
-            ret1m: typeof patch.daily_1m_percent === 'number' ? Number(patch.daily_1m_percent.toFixed(4)) : null,
-            ret3m: typeof patch.daily_3m_percent === 'number' ? Number(patch.daily_3m_percent.toFixed(4)) : null,
-            vs1yHigh: typeof patch.daily_vs_1y_high === 'number' ? Number(patch.daily_vs_1y_high.toFixed(4)) : null,
-            dailyScore: patch.daily_trend_score ?? null,
-            dailyRating: patch.daily_rating ?? null,
-            weeklyScore: patch.weekly_trend_score ?? null,
-            weeklyRating: patch.weekly_rating ?? null,
-            spyComparison: patch.daily_vs_spy_comparison ?? null,
-            qqqComparison: patch.daily_vs_benchmark_comparison ?? null,
-            skippedUnchanged: unchanged,
-            historyWrite,
-            dbWriteOk: !upErr,
-          });
         } catch (e) {
           failed += 1;
-          errors.push(`${bucket.table}/${row.ticker}: ${e instanceof Error ? e.message : String(e)}`);
+          jobErr = e instanceof Error ? e.message : String(e);
+          errors.push(`${bucket.table}/${row.ticker}: ${jobErr}`);
           await touchTickerUpdatedAt(db, bucket.table, row.id);
+          jobOk = false;
         }
+        await collectQueueComplete(db, row.queueJobId, workerId, jobOk, jobErr);
         processed += 1;
         await sleep(callDelayMs);
-      }
-      if (holdsCollectLock && collectSessionId) {
-        await heartbeatCollectLock(db, collectSessionId, {
-          phase: `collecting-${bucket.table}`,
-          processed,
-          updated,
-          failed,
-          skipped_unchanged: skippedUnchanged,
-        });
       }
       await updateRunProgress(db, {
         runLogId,
@@ -820,7 +809,7 @@ export function startStockDataEdge(forcedMode: StockEdgeForcedMode = 'auto') {
         triggeredBy,
         startedAt: started,
         done: processed,
-        total: totalLoaded,
+        total: Math.max(totalLoaded, queueStatsStart.pending + queueStatsStart.leased + processed),
         updated,
         failed,
         imported,
@@ -830,79 +819,113 @@ export function startStockDataEdge(forcedMode: StockEdgeForcedMode = 'auto') {
     }
   }
 
-  const status: 'ok' | 'partial' | 'error' = failed === 0 ? 'ok' : updated === 0 ? 'error' : 'partial';
+  if (unfinishedJobIds.length > 0) {
+    await collectQueueRelease(db, unfinishedJobIds, workerId);
+  }
+
+  const queueStatsEnd = await collectQueueStats(db);
+  const pendingRemaining = queueStatsEnd.pending;
+  const queueActive = queueStatsEnd.pending + queueStatsEnd.leased;
+  const status: 'ok' | 'partial' | 'error' =
+    failed === 0 ? 'ok' : updated === 0 && processed > 0 ? 'error' : 'partial';
   const runDiag =
     [
-      `diag:missing_history=${missingHistory},fallback_used=${fallbackUsed},stopped_for_budget=${stoppedForBudget ? 1 : 0},skipped_unchanged=${skippedUnchanged},history_full=${historyFull},history_latest=${historyLatest},history_skipped=${historySkipped}`,
+      `diag:missing_history=${missingHistory},fallback_used=${fallbackUsed},stopped_for_budget=${stoppedForBudget ? 1 : 0},skipped_unchanged=${skippedUnchanged},history_full=${historyFull},history_latest=${historyLatest},history_skipped=${historySkipped},enqueued=${enqueued},claimed=${claimed.length},queue_pending=${queueStatsEnd.pending},queue_leased=${queueStatsEnd.leased}`,
       errors.slice(0, 3).join(' | ') || null,
       importMode ? `imported=${imported},skipped=${skipped}` : null,
     ]
       .filter(Boolean)
       .join(' | ') || null;
-  await logRun(db, {
-    runLogId,
-    provider: primary.name,
-    status,
-    error: runDiag,
-    triggeredBy,
-    durationMs: Date.now() - started,
-    tickersUpdated: updated,
-    tickersFailed: failed,
-  });
 
-  // --- Self-chain if more stale tickers remain in this session ---------------
-  // A full batch (totalLoaded === MAX_TICKERS_PER_RUN) means there may be more.
-  // Pass session_started_at so the next batch uses the same staleness cutoff
-  // and the chain stops automatically when all stale tickers are processed.
-  // Overlap lock prevents a new hourly cron from starting while this chain runs.
-  const willChain = !targetTickers && (stoppedForBudget || totalLoaded >= MAX_TICKERS_PER_RUN);
-  if (!willChain) {
-    if (holdsCollectLock && collectSessionId) {
-      await releaseCollectLock(db, collectSessionId);
-      holdsCollectLock = false;
-    }
-    await notifyAdminTickerSessionComplete(db, {
-      kind: 'collect_session',
+  if (queueActive > 0 && runLogId) {
+    await updateRunProgress(db, {
+      runLogId,
+      mode,
+      provider: primary.name,
+      triggeredBy,
+      startedAt: started,
+      done: processed,
+      total: processed + queueActive,
+      updated,
+      failed,
+      imported,
+      skipped,
+      phase: stoppedForBudget ? 'budget-chain' : 'queue-batch-done',
+    });
+  } else {
+    await logRun(db, {
+      runLogId,
       provider: primary.name,
       status,
+      error: runDiag,
       triggeredBy,
       durationMs: Date.now() - started,
       tickersUpdated: updated,
       tickersFailed: failed,
-      imported: importMode ? imported : undefined,
-      skipped: importMode ? skipped : undefined,
-      importMode,
-      diagSummary: runDiag,
     });
   }
-  if (willChain) {
+
+  // Chain only when pending work remains. Leased jobs belong to other workers.
+  const shouldChain = pendingRemaining > 0;
+  const waveComplete = queueActive === 0;
+
+  if (shouldChain) {
     const selfUrl = `${supabaseUrl}/functions/v1/${edgeSelfSlug(forcedMode)}`;
+    const chainBody: Record<string, unknown> = {
+      triggered_by: 'chain',
+      run_log_id: runLogId ?? undefined,
+    };
+    if (targetTickers && targetTickers.length > 0) {
+      chainBody.target_tickers = targetTickers;
+    }
     const chainFetch = fetch(selfUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(secret ? { 'x-edge-secret': secret } : {}),
       },
-      body: JSON.stringify({
-        triggered_by: 'chain',
-        session_started_at: sessionStartedAt,
-        collect_session_id: collectSessionId,
-        run_log_id: runLogId ?? undefined,
-      }),
+      body: JSON.stringify(chainBody),
     }).catch((e) => console.warn('[chain] self-invoke failed', e));
-    // Keep the process alive long enough for the HTTP request to be dispatched.
     try {
       // @ts-ignore – Supabase Deno runtime global
       EdgeRuntime.waitUntil(chainFetch);
     } catch {
-      // Fallback: fire-and-forget (request is still sent at network level)
+      /* fire-and-forget */
     }
-    console.info('[chain] next batch triggered', { sessionStartedAt, triggeredBy, collectSessionId });
-  } else {
-    console.info('[chain] session complete — all stale tickers processed', {
-      sessionStartedAt,
+    console.info('[chain] next queue batch triggered', {
       triggeredBy,
+      workerId,
+      pendingRemaining,
+      queue: queueStatsEnd,
+    });
+  } else if (waveComplete) {
+    if (processed > 0 || updated > 0 || failed > 0 || importMode) {
+      await notifyAdminTickerSessionComplete(db, {
+        kind: 'collect_session',
+        provider: primary.name,
+        status,
+        triggeredBy,
+        durationMs: Date.now() - started,
+        tickersUpdated: updated,
+        tickersFailed: failed,
+        imported: importMode ? imported : undefined,
+        skipped: importMode ? skipped : undefined,
+        importMode,
+        diagSummary: runDiag,
+      });
+    }
+    console.info('[chain] queue drained — collect wave complete', {
+      triggeredBy,
+      workerId,
       skippedUnchanged,
+      processed,
+      queue: queueStatsEnd,
+    });
+  } else {
+    console.info('[collect-queue] batch done; other workers still hold leases', {
+      triggeredBy,
+      workerId,
+      queue: queueStatsEnd,
     });
   }
 
@@ -915,9 +938,12 @@ export function startStockDataEdge(forcedMode: StockEdgeForcedMode = 'auto') {
       skipped,
       skippedUnchanged,
       durationMs: Date.now() - started,
-      chaining: willChain,
-      sessionStartedAt,
-      collectSessionId,
+      chaining: shouldChain,
+      enqueued,
+      claimed: claimed.length,
+      pendingRemaining,
+      workerId,
+      queue: queueStatsEnd,
     }),
     { headers: { 'content-type': 'application/json' } }
   );
@@ -2078,54 +2104,132 @@ function trendTemplateOutlookKey(
 }
 
 // -----------------------------------------------------------------------------
-// Collect lock + run logging
+// Collect queue + run logging
 // -----------------------------------------------------------------------------
 
-async function tryAcquireCollectLock(
-  db: ReturnType<typeof createClient>,
-  sessionId: string,
-  meta: Record<string, unknown> = {},
-): Promise<boolean> {
-  const { data, error } = await db.rpc('try_acquire_edge_job_lock', {
-    p_job: COLLECT_LOCK_JOB,
-    p_session_id: sessionId,
-    p_stale_after_seconds: COLLECT_LOCK_STALE_SECONDS,
-    p_meta: meta,
-  });
+type CollectQueueStats = {
+  pending: number;
+  leased: number;
+  done: number;
+  failed: number;
+};
+
+type CollectQueueJob = {
+  id: number;
+  source_table: TickerTable;
+  source_id: string;
+  ticker: string;
+  priority: number;
+  attempts: number;
+};
+
+async function collectQueueRequeueExpired(db: ReturnType<typeof createClient>): Promise<number> {
+  const { data, error } = await db.rpc('collect_queue_requeue_expired');
   if (error) {
-    console.warn('[collect-lock] acquire failed', error.message);
-    // Fail closed: do not start another overlapping full collect.
-    return false;
+    console.warn('[collect-queue] requeue_expired failed', error.message);
+    return 0;
   }
-  return Boolean(data);
+  return Number(data) || 0;
 }
 
-async function heartbeatCollectLock(
-  db: ReturnType<typeof createClient>,
-  sessionId: string,
-  meta: Record<string, unknown> | null = null,
-): Promise<boolean> {
-  const { data, error } = await db.rpc('heartbeat_edge_job_lock', {
-    p_job: COLLECT_LOCK_JOB,
-    p_session_id: sessionId,
-    p_meta: meta,
-  });
+async function collectQueueEnqueueStale(db: ReturnType<typeof createClient>): Promise<number> {
+  const { data, error } = await db.rpc('collect_queue_enqueue_stale');
   if (error) {
-    console.warn('[collect-lock] heartbeat failed', error.message);
-    return false;
+    console.warn('[collect-queue] enqueue_stale failed', error.message);
+    return 0;
   }
-  return Boolean(data);
+  return Number(data) || 0;
 }
 
-async function releaseCollectLock(
+async function collectQueueEnqueueTickers(
   db: ReturnType<typeof createClient>,
-  sessionId: string,
+  tickers: string[],
+): Promise<number> {
+  const { data, error } = await db.rpc('collect_queue_enqueue_tickers', { p_tickers: tickers });
+  if (error) {
+    console.warn('[collect-queue] enqueue_tickers failed', error.message);
+    return 0;
+  }
+  return Number(data) || 0;
+}
+
+async function collectQueueClaim(
+  db: ReturnType<typeof createClient>,
+  opts: { limit: number; workerId: string; leaseSeconds: number },
+): Promise<CollectQueueJob[]> {
+  const { data, error } = await db.rpc('collect_queue_claim', {
+    p_limit: opts.limit,
+    p_worker_id: opts.workerId,
+    p_lease_seconds: opts.leaseSeconds,
+  });
+  if (error) {
+    console.warn('[collect-queue] claim failed', error.message);
+    return [];
+  }
+  const rows = (data ?? []) as Array<Record<string, unknown>>;
+  const out: CollectQueueJob[] = [];
+  for (const r of rows) {
+    const source_table = String(r.source_table ?? '');
+    if (!TICKER_TABLES.includes(source_table as TickerTable)) continue;
+    const id = Number(r.id);
+    const source_id = String(r.source_id ?? '');
+    const ticker = String(r.ticker ?? '');
+    if (!Number.isFinite(id) || !source_id || !ticker) continue;
+    out.push({
+      id,
+      source_table: source_table as TickerTable,
+      source_id,
+      ticker,
+      priority: Number(r.priority) || 100,
+      attempts: Number(r.attempts) || 0,
+    });
+  }
+  return out;
+}
+
+async function collectQueueComplete(
+  db: ReturnType<typeof createClient>,
+  id: number,
+  workerId: string,
+  ok: boolean,
+  errorMsg: string | null = null,
 ): Promise<void> {
-  const { error } = await db.rpc('release_edge_job_lock', {
-    p_job: COLLECT_LOCK_JOB,
-    p_session_id: sessionId,
+  const { error } = await db.rpc('collect_queue_complete', {
+    p_id: id,
+    p_worker_id: workerId,
+    p_ok: ok,
+    p_error: errorMsg,
   });
-  if (error) console.warn('[collect-lock] release failed', error.message);
+  if (error) console.warn('[collect-queue] complete failed', { id, error: error.message });
+}
+
+async function collectQueueRelease(
+  db: ReturnType<typeof createClient>,
+  ids: number[],
+  workerId: string,
+): Promise<void> {
+  if (ids.length === 0) return;
+  const { error } = await db.rpc('collect_queue_release', {
+    p_ids: ids,
+    p_worker_id: workerId,
+  });
+  if (error) console.warn('[collect-queue] release failed', error.message);
+}
+
+async function collectQueueStats(db: ReturnType<typeof createClient>): Promise<CollectQueueStats> {
+  const empty: CollectQueueStats = { pending: 0, leased: 0, done: 0, failed: 0 };
+  const { data, error } = await db.rpc('collect_queue_stats');
+  if (error) {
+    console.warn('[collect-queue] stats failed', error.message);
+    return empty;
+  }
+  const row = (data ?? {}) as Record<string, unknown>;
+  return {
+    pending: Number(row.pending) || 0,
+    leased: Number(row.leased) || 0,
+    done: Number(row.done) || 0,
+    failed: Number(row.failed) || 0,
+  };
 }
 
 async function createRunLog(
