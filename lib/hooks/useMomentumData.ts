@@ -4,6 +4,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase-client';
 import { computeMomentumKpis } from '@/lib/momentum/formulas';
 import {
+  lookupCollectedPrices,
+  overlayCollectedPricesOnPicks,
+} from '@/lib/momentum/collected-prices';
+import {
   assembleCurrentWeek,
   mapDbTrack,
   type DbCurrentHeader,
@@ -31,12 +35,23 @@ export function useMomentumCurrentWeek() {
       ]);
       if (headerRes.error) throw new Error(headerRes.error.message);
       if (picksRes.error) throw new Error(picksRes.error.message);
-      setWeek(
-        assembleCurrentWeek(
-          headerRes.data as DbCurrentHeader | null,
-          (picksRes.data ?? []) as DbCurrentPick[]
-        )
+      const assembled = assembleCurrentWeek(
+        headerRes.data as DbCurrentHeader | null,
+        (picksRes.data ?? []) as DbCurrentPick[]
       );
+      if (!assembled) {
+        setWeek(null);
+        return;
+      }
+      // Overlay hourly-collected stock prices so Refresh / load stay in sync with collect.
+      const prices = await lookupCollectedPrices(
+        supabase,
+        assembled.picks.map((p) => p.ticker)
+      );
+      setWeek({
+        ...assembled,
+        picks: overlayCollectedPricesOnPicks(assembled.picks, prices),
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load current week.');
       setWeek(null);

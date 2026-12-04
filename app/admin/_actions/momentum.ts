@@ -2,6 +2,10 @@
 
 import { getAdminSupabase } from '@/lib/server/supabase-admin';
 import {
+  applyPriceToPickFields,
+  lookupCollectedPrices,
+} from '@/lib/momentum/collected-prices';
+import {
   average,
   compoundCumulative,
   emptyPicksTemplate,
@@ -324,28 +328,33 @@ export async function refreshCurrentWeekPricesAction(
   return withAdmin(accessToken, async (ctx) => {
     const admin = getAdminSupabase();
     const { header, picks } = await ensureCurrentWeek(admin);
+    const tickers = picks
+      .map((p) => (p.ticker ?? '').trim().toUpperCase())
+      .filter(Boolean);
+    const collected = await lookupCollectedPrices(admin, tickers);
 
     for (const pick of picks) {
       const ticker = (pick.ticker ?? '').trim().toUpperCase();
       if (!ticker) continue;
-      const price = await fetchYahooPrice(ticker);
+      // Prefer hourly-collected stock prices; Yahoo only if collect has no quote yet.
+      const price = collected.get(ticker) ?? (await fetchYahooPrice(ticker));
       if (price == null) continue;
-      const direction = pick.direction;
-      const weekOpen = pick.week_open == null ? null : Number(pick.week_open);
-      const computed5d = return5d(weekOpen, price, direction);
-      // Keep explicit stop/loss override if it differs from prior return_5d; else sync to new 5d
-      const prior5 = pick.return_5d == null ? null : Number(pick.return_5d);
-      const priorStop = pick.return_stop_loss == null ? null : Number(pick.return_stop_loss);
-      const hadOverride =
-        priorStop != null && prior5 != null && Math.abs(priorStop - prior5) > 1e-9;
-      const nextStop = hadOverride ? priorStop : computed5d;
+      const next = applyPriceToPickFields(
+        {
+          direction: pick.direction,
+          weekOpen: pick.week_open == null ? null : Number(pick.week_open),
+          return5d: pick.return_5d == null ? null : Number(pick.return_5d),
+          returnStopLoss: pick.return_stop_loss == null ? null : Number(pick.return_stop_loss),
+        },
+        price
+      );
 
       const { error } = await admin
         .from('momentum_week_current_picks')
         .update({
-          current_price: price,
-          return_5d: computed5d,
-          return_stop_loss: nextStop,
+          current_price: next.currentPrice,
+          return_5d: next.return5d,
+          return_stop_loss: next.returnStopLoss,
           updated_at: new Date().toISOString(),
         })
         .eq('id', pick.id);

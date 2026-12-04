@@ -790,6 +790,9 @@ export function startStockDataEdge(forcedMode: StockEdgeForcedMode = 'auto') {
               historyWrite,
               dbWriteOk: !upErr,
             });
+            if (jobOk && typeof result.quote.currentPrice === 'number') {
+              await syncMomentumCurrentPickPrice(db, row.ticker, result.quote.currentPrice);
+            }
           }
         } catch (e) {
           failed += 1;
@@ -2272,6 +2275,64 @@ async function touchTickerUpdatedAt(
     await db.from(table).update({ updated_at: new Date().toISOString() }).eq('id', id);
   } catch (e) {
     console.warn('[collect] touch updated_at failed', { table, id, err: String(e) });
+  }
+}
+
+/** Keep Momentum current-week Current Price in sync with collected quotes. */
+async function syncMomentumCurrentPickPrice(
+  db: ReturnType<typeof createClient>,
+  ticker: string,
+  price: number,
+): Promise<void> {
+  const sym = ticker.trim().toUpperCase();
+  if (!sym || !Number.isFinite(price) || price <= 0) return;
+  try {
+    const { data: picks, error } = await db
+      .from('momentum_week_current_picks')
+      .select('id, direction, week_open, return_5d, return_stop_loss')
+      .eq('week_id', 1)
+      .eq('ticker', sym);
+    if (error) {
+      console.warn('[momentum-sync] lookup failed', error.message);
+      return;
+    }
+    if (!picks || picks.length === 0) return;
+
+    for (const pick of picks) {
+      const weekOpen = pick.week_open == null ? null : Number(pick.week_open);
+      const direction = typeof pick.direction === 'string' ? pick.direction.toLowerCase() : null;
+      let computed5d: number | null = null;
+      if (
+        weekOpen != null &&
+        Number.isFinite(weekOpen) &&
+        weekOpen !== 0 &&
+        (direction === 'long' || direction === 'short')
+      ) {
+        computed5d = direction === 'long' ? price / weekOpen - 1 : weekOpen / price - 1;
+      }
+      const prior5 = pick.return_5d == null ? null : Number(pick.return_5d);
+      const priorStop = pick.return_stop_loss == null ? null : Number(pick.return_stop_loss);
+      const hadOverride =
+        priorStop != null &&
+        prior5 != null &&
+        Number.isFinite(priorStop) &&
+        Number.isFinite(prior5) &&
+        Math.abs(priorStop - prior5) > 1e-9;
+      const nextStop = hadOverride ? priorStop : computed5d;
+      const { error: upErr } = await db
+        .from('momentum_week_current_picks')
+        .update({
+          current_price: price,
+          return_5d: computed5d,
+          return_stop_loss: nextStop,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', pick.id);
+      if (upErr) console.warn('[momentum-sync] update failed', { ticker: sym, error: upErr.message });
+      else console.info('[momentum-sync] updated', { ticker: sym, price });
+    }
+  } catch (e) {
+    console.warn('[momentum-sync] failed', { ticker: sym, err: String(e) });
   }
 }
 
