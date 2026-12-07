@@ -3,6 +3,7 @@
 import { LogOut, LayoutDashboard, PieChart, Briefcase } from 'lucide-react';
 import { Button } from './ui/button';
 import { MwsLogo } from './brand/mws-logo';
+import { AppStoreDownloadButtons } from './app-store-download-buttons';
 import type { AppMode, PageView } from '../types';
 
 export interface AppHeaderProps {
@@ -90,8 +91,12 @@ export function AppHeader({
             </button>
           )}
 
-          <div className="ml-auto flex items-center gap-3 sm:gap-5">
-            <div className="hidden text-right sm:block">
+          <div className="ml-auto flex items-center gap-2 sm:gap-4">
+            <AppStoreDownloadButtons
+              size="compact"
+              className="hidden md:flex"
+            />
+            <div className="hidden text-right lg:block">
               <p className="text-xs text-muted-foreground">Signed in as</p>
               <p className="max-w-[240px] truncate text-xs font-medium text-foreground">{userEmail}</p>
             </div>

@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { MwsLogo } from '@/app/components/brand/mws-logo';
+import { AppStoreDownloadButtons } from '@/app/components/app-store-download-buttons';
 
 export const metadata: Metadata = {
   title: 'Support · My Weekly Stock',
@@ -84,6 +85,14 @@ export default function SupportPage() {
             Compose email
           </a>
         </div>
+
+        <section className="mt-10 rounded-2xl border border-slate-200 bg-white px-5 py-6 shadow-sm sm:px-6">
+          <h2 className="text-[15px] font-semibold text-slate-900">Get the mobile app</h2>
+          <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
+            Take MWS with you — available on iOS and Android.
+          </p>
+          <AppStoreDownloadButtons className="mt-5 items-stretch sm:items-center" stacked />
+        </section>
 
         <section className="mt-10">
           <h2 className="text-xl font-semibold tracking-tight text-slate-950">

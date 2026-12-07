@@ -8,6 +8,7 @@ import { Label } from './ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
 import { Alert, AlertDescription } from './ui/alert';
 import { MwsLogo } from './brand/mws-logo';
+import { AppStoreDownloadButtons } from './app-store-download-buttons';
 
 interface AuthScreenProps {
   onAuthSuccess: (email: string) => void;
@@ -178,6 +179,15 @@ export function AuthScreen({ onAuthSuccess }: AuthScreenProps) {
             )}
           </CardContent>
         </Card>
+
+        <div className="mt-6 rounded-2xl border border-slate-200/80 bg-white/70 px-4 py-5 shadow-sm backdrop-blur-sm sm:px-5">
+          <AppStoreDownloadButtons
+            label="Prefer the mobile app?"
+            stacked
+            className="w-full"
+          />
+        </div>
+
         <p className="mt-6 text-center text-xs text-slate-500 sm:text-sm">
           <a
             href="/support"
