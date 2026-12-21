@@ -51,7 +51,8 @@ assert(return5d(100, 101, '') == null, 'return needs direction');
 nearly(average([0.03, -0.05, 0.02]), 0);
 nearly(compoundCumulative(3.661, -0.004), (1 + 3.661) * (1 - 0.004) - 1);
 nearly(computeHitRate([0.01, -0.02, 0.03, 0]), 0.5); // >0 only
-const cagr = computeCagr(12.528873495301028, 2026, 46);
-assert(cagr != null && cagr > 0.35 && cagr < 0.45, `CAGR out of range: ${cagr}`);
+// New designs 21.12.2026 — history from 2022; Total Return ≈ 259.7% at 2026 W50
+const cagr = computeCagr(2.5972948893404957, 2026, 50);
+assert(cagr != null && cagr > 0.28 && cagr < 0.31, `CAGR out of range: ${cagr}`);
 
 console.log('momentum formulas OK (Take Profit + short Return 5-d fixes locked)');

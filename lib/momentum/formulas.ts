@@ -81,7 +81,8 @@ export function compoundCumulative(
 }
 
 /**
- * CAGR from Track record sheet: (1+totalReturn)^(1/(year-2019 + week/52)) - 1
+ * CAGR from Track record sheet: (1+totalReturn)^(1/(year-2022 + week/52)) - 1
+ * History starts in 2022 (pre-2022 weeks removed).
  */
 export function computeCagr(
   totalReturn: number | null,
@@ -90,7 +91,7 @@ export function computeCagr(
 ): number | null {
   if (totalReturn == null || year == null || week == null) return null;
   if (!Number.isFinite(totalReturn) || totalReturn <= -1) return null;
-  const years = year - 2019 + week / 52;
+  const years = year - 2022 + week / 52;
   if (!Number.isFinite(years) || years <= 0) return null;
   return Math.pow(1 + totalReturn, 1 / years) - 1;
 }

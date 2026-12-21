@@ -30,16 +30,29 @@ except ImportError:
     print("openpyxl required: pip3 install openpyxl", file=sys.stderr)
     sys.exit(1)
 
-DEFAULT_EXCEL = Path("/Users/adnanadil/Downloads/New designs 23.11.2026.xlsx")
+DEFAULT_EXCEL = Path("/Users/adnanadil/Downloads/New designs 21.12.2026.xlsx")
+# Track record history starts in 2022 (client simplified content).
+TRACK_RECORD_START_YEAR = 2022
 
 
 def to_ratio(v):
     if v is None or v == "":
         return None
+    if isinstance(v, str) and v.strip() in ("—", "-", "–", "n/a", "N/A"):
+        return None
     try:
         return float(v)
     except (TypeError, ValueError):
         return None
+
+
+def to_ticker(v):
+    if v is None or v == "":
+        return None
+    s = str(v).strip().upper()
+    if s in ("—", "-", "–", "N/A"):
+        return None
+    return s
 
 
 def to_dir(v):
@@ -103,20 +116,24 @@ def load_rows(excel_path: Path):
             vals = [x for x in (pick1_rs, pick2_rs, pick3_rs) if x is not None]
             weekly_avg_stop = sum(vals) / len(vals) if vals else None
 
+        y = int(year)
+        if y < TRACK_RECORD_START_YEAR:
+            continue
+
         rows.append(
             {
-                "year": int(year),
+                "year": y,
                 "week": int(week),
                 "week_start": week_start,
-                "pick1_ticker": (str(row[4]).strip().upper() if row[4] else None),
+                "pick1_ticker": to_ticker(row[4]),
                 "pick1_direction": to_dir(row[5]),
                 "pick1_return_5d": pick1_r5,
                 "pick1_return_stop_loss": pick1_rs,
-                "pick2_ticker": (str(row[8]).strip().upper() if row[8] else None),
+                "pick2_ticker": to_ticker(row[8]),
                 "pick2_direction": to_dir(row[9]),
                 "pick2_return_5d": pick2_r5,
                 "pick2_return_stop_loss": pick2_rs,
-                "pick3_ticker": (str(row[12]).strip().upper() if row[12] else None),
+                "pick3_ticker": to_ticker(row[12]),
                 "pick3_direction": to_dir(row[13]),
                 "pick3_return_5d": pick3_r5,
                 "pick3_return_stop_loss": pick3_rs,
