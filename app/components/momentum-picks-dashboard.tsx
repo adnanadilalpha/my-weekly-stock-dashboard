@@ -109,32 +109,40 @@ export function MomentumPicksDashboard({
           </div>
         ) : null}
 
-        <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
-          {[
-            {
-              label: 'Total Return',
-              value: kpisLoading ? '…' : formatTotalReturnPct(kpis.totalReturn, 0),
-              accent: true,
-            },
-            { label: 'CAGR', value: kpisLoading ? '…' : formatRatioAsPct(kpis.cagr, 1), accent: false },
-            { label: 'Hit Rate', value: kpisLoading ? '…' : formatRatioAsPct(kpis.hitRate, 0), accent: false },
-          ].map((k) => (
-            <div
-              key={k.label}
-              className="flex min-h-[102px] flex-col justify-between rounded-xl border border-border bg-card p-3.5 shadow-sm sm:p-4"
-            >
-              <div className="text-[11px] font-medium uppercase leading-tight tracking-wide text-muted-foreground">
-                {k.label}
-              </div>
+        <div className="mt-6 flex flex-col gap-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {[
+              {
+                label: 'Total Return',
+                value: kpisLoading ? '…' : formatTotalReturnPct(kpis.totalReturn, 0),
+                accent: true,
+              },
+              { label: 'CAGR', value: kpisLoading ? '…' : formatRatioAsPct(kpis.cagr, 1), accent: false },
+              { label: 'Hit Rate', value: kpisLoading ? '…' : formatRatioAsPct(kpis.hitRate, 0), accent: false },
+            ].map((k) => (
               <div
-                className={`mt-1.5 font-sans text-[1.125rem] font-semibold leading-none tracking-tight sm:text-[1.25rem] md:text-[1.375rem] ${
-                  k.accent ? 'text-emerald-600 dark:text-emerald-400' : 'text-foreground'
-                }`}
+                key={k.label}
+                className="flex min-h-26 flex-col justify-between rounded-xl border border-border bg-card p-3.5 shadow-sm sm:p-4"
               >
-                {k.value}
+                <div className="text-[11px] font-medium uppercase leading-tight tracking-wide text-muted-foreground">
+                  {k.label}
+                </div>
+                <div
+                  className={`mt-1.5 font-sans text-[1.125rem] font-semibold leading-none tracking-tight sm:text-[1.25rem] md:text-[1.375rem] ${
+                    k.accent ? 'text-emerald-600 dark:text-emerald-400' : 'text-foreground'
+                  }`}
+                >
+                  {k.value}
+                </div>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
+          {!kpisLoading && kpis.sinceLabel ? (
+            <p className="text-[11px] text-muted-foreground sm:text-xs">
+              Performance {kpis.sinceLabel.toLowerCase()}
+              {kpis.weekCount > 0 ? ` · ${kpis.weekCount} closed weeks` : ''}
+            </p>
+          ) : null}
         </div>
 
         {/* Current week — full table on home (only 3 rows; no separate "view full") */}

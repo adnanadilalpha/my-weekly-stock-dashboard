@@ -2,11 +2,48 @@ import type {
   MomentumCurrentPick,
   MomentumCurrentWeek,
   MomentumDirection,
+  MomentumKpis,
   MomentumStrategy,
   MomentumTrackWeek,
 } from './types';
 import { MOMENTUM_STRATEGIES } from './types';
 import { emptyPicksTemplate } from './formulas';
+
+export type DbMomentumKpis = {
+  total_return: number | null;
+  cagr: number | null;
+  hit_rate: number | null;
+  week_count: number | null;
+  latest_year: number | null;
+  latest_week: number | null;
+  cagr_base_year: number | null;
+  since_label: string | null;
+};
+
+export function mapDbKpis(row: DbMomentumKpis | null | undefined): MomentumKpis {
+  if (!row) {
+    return {
+      totalReturn: null,
+      cagr: null,
+      hitRate: null,
+      weekCount: 0,
+      latestYear: null,
+      latestWeek: null,
+      cagrBaseYear: null,
+      sinceLabel: null,
+    };
+  }
+  return {
+    totalReturn: row.total_return == null ? null : Number(row.total_return),
+    cagr: row.cagr == null ? null : Number(row.cagr),
+    hitRate: row.hit_rate == null ? null : Number(row.hit_rate),
+    weekCount: row.week_count == null ? 0 : Number(row.week_count),
+    latestYear: row.latest_year == null ? null : Number(row.latest_year),
+    latestWeek: row.latest_week == null ? null : Number(row.latest_week),
+    cagrBaseYear: row.cagr_base_year == null ? null : Number(row.cagr_base_year),
+    sinceLabel: row.since_label,
+  };
+}
 
 export type DbCurrentHeader = {
   id: number;

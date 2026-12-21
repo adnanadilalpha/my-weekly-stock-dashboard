@@ -13,10 +13,12 @@ import {
   return5d,
   suggestNextWeek,
 } from '@/lib/momentum/formulas';
+import { mapDbKpis, type DbMomentumKpis } from '@/lib/momentum/db-map';
 import type {
   MomentumCurrentPick,
   MomentumCurrentWeek,
   MomentumDirection,
+  MomentumKpis,
   MomentumStrategy,
   MomentumTrackWeek,
 } from '@/lib/momentum/types';
@@ -527,6 +529,24 @@ export async function listTrackRecordAction(
     const { data, error } = await q;
     if (error) return err(error.message);
     return ok(((data ?? []) as unknown as DbTrack[]).map(mapTrack));
+  });
+}
+
+/** Live headline KPIs from `momentum_kpis` (CAGR base year owned in DB settings). */
+export async function getMomentumKpisAction(
+  accessToken: string | null | undefined
+): Promise<ActionResult<MomentumKpis>> {
+  return withAdmin(accessToken, async () => {
+    const admin = getAdminSupabase();
+    const { data, error } = await admin
+      .from('momentum_kpis')
+      .select(
+        'total_return,cagr,hit_rate,week_count,latest_year,latest_week,cagr_base_year,since_label'
+      )
+      .limit(1)
+      .maybeSingle();
+    if (error) return err(error.message);
+    return ok(mapDbKpis(data as DbMomentumKpis | null));
   });
 }
 

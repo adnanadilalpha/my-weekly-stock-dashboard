@@ -70,4 +70,7 @@ export interface MomentumKpis {
   weekCount: number;
   latestYear: number | null;
   latestWeek: number | null;
+  /** From `momentum_settings` / `momentum_kpis` view — drives “Since YYYY” UX. */
+  cagrBaseYear?: number | null;
+  sinceLabel?: string | null;
 }

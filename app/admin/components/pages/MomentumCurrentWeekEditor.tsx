@@ -16,6 +16,7 @@ import { useAdmin } from '../../_lib/admin-context';
 import {
   closeWeekAction,
   getCurrentWeekAction,
+  getMomentumKpisAction,
   listTrackRecordAction,
   refreshCurrentWeekPricesAction,
   saveCurrentWeekAction,
@@ -23,7 +24,6 @@ import {
 import type { MomentumCurrentPick, MomentumCurrentWeek, MomentumKpis, MomentumTrackWeek } from '@/lib/momentum/types';
 import { MOMENTUM_STRATEGIES } from '@/lib/momentum/types';
 import {
-  computeMomentumKpis,
   formatRatioAsPct,
   formatTotalReturnPct,
   return5d,
@@ -332,20 +332,21 @@ export default function MomentumCurrentWeekEditor({ dataActive = true }: { dataA
     setError(null);
     try {
       const token = await getAccessToken();
-      const [cw, tr] = await Promise.all([
+      const [cw, tr, kpi] = await Promise.all([
         getCurrentWeekAction(token),
-        // One track query for KPIs + preview (avoid a second full-table fetch).
-        listTrackRecordAction(token),
+        listTrackRecordAction(token, { limit: 12 }),
+        getMomentumKpisAction(token),
       ]);
       if (!cw.ok) throw new Error(cw.error);
       if (!tr.ok) throw new Error(tr.error);
+      if (!kpi.ok) throw new Error(kpi.error);
       setWeek(cw.data);
       setDraftYear(String(cw.data.year));
       setDraftWeek(String(cw.data.week));
       setDraftStart(cw.data.weekStart);
       setPicks(cw.data.picks.map(normalizePickPercents));
-      setTrack(tr.data.slice(0, 12));
-      setKpis(computeMomentumKpis(tr.data));
+      setTrack(tr.data);
+      setKpis(kpi.data);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load.');
     } finally {
@@ -461,11 +462,12 @@ export default function MomentumCurrentWeekEditor({ dataActive = true }: { dataA
       setDraftWeek(String(res.data.next.week));
       setDraftStart(res.data.next.weekStart);
       setPicks(res.data.next.picks.map(normalizePickPercents));
-      const tr = await listTrackRecordAction(token);
-      if (tr.ok) {
-        setTrack(tr.data.slice(0, 12));
-        setKpis(computeMomentumKpis(tr.data));
-      }
+      const [tr, kpi] = await Promise.all([
+        listTrackRecordAction(token, { limit: 12 }),
+        getMomentumKpisAction(token),
+      ]);
+      if (tr.ok) setTrack(tr.data);
+      if (kpi.ok) setKpis(kpi.data);
       setToast(
         `Closed ${res.data.track.year} W${res.data.track.week}. Next week ${res.data.next.year} W${res.data.next.week} is open.`
       );
@@ -495,26 +497,33 @@ export default function MomentumCurrentWeekEditor({ dataActive = true }: { dataA
       {toast ? <AdminAlert tone="success">{toast}</AdminAlert> : null}
 
       {kpis ? (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          {[
-            { label: 'Total Return', value: formatTotalReturnPct(kpis.totalReturn, 0), accent: true },
-            { label: 'CAGR', value: formatRatioAsPct(kpis.cagr, 1), accent: false },
-            { label: 'Hit Rate', value: formatRatioAsPct(kpis.hitRate, 0), accent: false },
-          ].map((k) => (
-            <div
-              key={k.label}
-              className="flex min-h-24 min-w-0 flex-col justify-between rounded-xl border border-border bg-card p-4 shadow-sm"
-            >
-              <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{k.label}</div>
+        <div className="flex flex-col gap-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {[
+              { label: 'Total Return', value: formatTotalReturnPct(kpis.totalReturn, 0), accent: true },
+              { label: 'CAGR', value: formatRatioAsPct(kpis.cagr, 1), accent: false },
+              { label: 'Hit Rate', value: formatRatioAsPct(kpis.hitRate, 0), accent: false },
+            ].map((k) => (
               <div
-                className={`mt-1.5 text-2xl font-semibold tracking-tight tabular-nums ${
-                  k.accent ? 'text-emerald-600 dark:text-emerald-400' : 'text-foreground'
-                }`}
+                key={k.label}
+                className="flex min-h-24 min-w-0 flex-col justify-between rounded-xl border border-border bg-card p-4 shadow-sm"
               >
-                {k.value}
+                <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{k.label}</div>
+                <div
+                  className={`mt-1.5 text-2xl font-semibold tracking-tight tabular-nums ${
+                    k.accent ? 'text-emerald-600 dark:text-emerald-400' : 'text-foreground'
+                  }`}
+                >
+                  {k.value}
+                </div>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
+          {kpis.sinceLabel ? (
+            <p className="text-[11px] text-muted-foreground">
+              Track record {kpis.sinceLabel.toLowerCase()} · {kpis.weekCount} weeks · server KPIs
+            </p>
+          ) : null}
         </div>
       ) : null}
 
