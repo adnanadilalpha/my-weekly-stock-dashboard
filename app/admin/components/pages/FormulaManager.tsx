@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  CalendarRange,
   Clock,
   History,
   Hash,
@@ -41,6 +42,14 @@ import {
   type FormulaTrendOutlook,
   type FormulaTrendTemplateRow,
 } from '../../_actions/formulas';
+import {
+  getMomentumKpisAction,
+  getMomentumSettingsAction,
+  setMomentumCagrBaseYearAction,
+  type MomentumSettings,
+} from '../../_actions/momentum';
+import type { MomentumKpis } from '@/lib/momentum/types';
+import { formatRatioAsPct, formatTotalReturnPct } from '@/lib/momentum/formulas';
 import { useAdmin } from '../../_lib/admin-context';
 import {
   AdminAlert,
@@ -63,7 +72,7 @@ import {
 } from '@/app/components/ui/alert-dialog';
 
 type CategoryKey = FormulaSetting['category'];
-type NavCategory = CategoryKey | 'rating_labels';
+type NavCategory = CategoryKey | 'rating_labels' | 'momentum_kpis';
 type RatingSubtab = 'chart_trend' | 'performance';
 
 const RATING_ORDER: FormulaRatingTier[] = ['strong_bull', 'bull', 'neutral', 'bear', 'strong_bear'];
@@ -73,7 +82,7 @@ const NAV_META: {
   title: string;
   subtitle: string;
   icon: ComponentType<{ size?: number; className?: string }>;
-  countKey: 'rating' | 'category';
+  countKey: 'rating' | 'category' | 'momentum';
 }[] = [
   {
     id: 'rating_labels',
@@ -116,6 +125,13 @@ const NAV_META: {
     subtitle: 'Core formula parameters and divisors',
     icon: Hash,
     countKey: 'category',
+  },
+  {
+    id: 'momentum_kpis',
+    title: 'Momentum CAGR',
+    subtitle: 'Track-record start year used in CAGR',
+    icon: CalendarRange,
+    countKey: 'momentum',
   },
 ];
 
@@ -262,6 +278,10 @@ export default function FormulaManager() {
   const [showHistory, setShowHistory] = useState(false);
   const [history, setHistory] = useState<FormulaHistoryRow[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [momentumSettings, setMomentumSettings] = useState<MomentumSettings | null>(null);
+  const [momentumKpis, setMomentumKpis] = useState<MomentumKpis | null>(null);
+  const [draftCagrYear, setDraftCagrYear] = useState('2022');
+  const [savingMomentum, setSavingMomentum] = useState(false);
   const [resetConfirm, setResetConfirm] = useState<{
     title: string;
     description: string;
@@ -274,11 +294,13 @@ export default function FormulaManager() {
     setError(null);
     try {
       const token = await getAccessToken();
-      const [fRes, rRes, trendRes, pRes] = await Promise.all([
+      const [fRes, rRes, trendRes, pRes, mSettings, mKpis] = await Promise.all([
         listFormulaSettingsAction(token),
         listFormulaRatingLabelsAction(token),
         listFormulaTrendTemplatesAction(token),
         listFormulaPerformanceTemplatesAction(token),
+        getMomentumSettingsAction(token),
+        getMomentumKpisAction(token),
       ]);
       if (fRes.ok) {
         setSettings(fRes.data);
@@ -291,6 +313,15 @@ export default function FormulaManager() {
       if (trendRes.ok) setTrendTemplates(trendRes.data);
       if (rRes.ok) setRatingRows(rRes.data);
       if (pRes.ok) setPerformanceRows(pRes.data);
+      if (mSettings.ok) {
+        setMomentumSettings(mSettings.data);
+        setDraftCagrYear(String(mSettings.data.cagrBaseYear));
+      } else if (!fRes.ok) {
+        // keep first error
+      } else {
+        setError(mSettings.error);
+      }
+      if (mKpis.ok) setMomentumKpis(mKpis.data);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unknown error.');
     } finally {
@@ -557,10 +588,44 @@ export default function FormulaManager() {
 
   const navCount = (id: NavCategory) => {
     if (id === 'rating_labels') return 5;
+    if (id === 'momentum_kpis') return 1;
     return byCategory.get(id as CategoryKey)?.length ?? 0;
   };
 
-  const canSave = activeNav !== 'rating_labels' && changedKeys.length > 0;
+  const canSave =
+    activeNav !== 'rating_labels' && activeNav !== 'momentum_kpis' && changedKeys.length > 0;
+
+  const saveMomentumCagrYear = async () => {
+    const year = Math.trunc(Number(draftCagrYear));
+    if (!Number.isFinite(year) || year < 2000 || year > 2100) {
+      setError('Enter a valid start year between 2000 and 2100.');
+      return;
+    }
+    if (momentumSettings && year === momentumSettings.cagrBaseYear) {
+      setFlash(`Already set to ${year}.`);
+      return;
+    }
+    setSavingMomentum(true);
+    setError(null);
+    setFlash(null);
+    try {
+      const token = await getAccessToken();
+      const res = await setMomentumCagrBaseYearAction(token, year);
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      setMomentumSettings(res.data);
+      setDraftCagrYear(String(res.data.cagrBaseYear));
+      const kpi = await getMomentumKpisAction(token);
+      if (kpi.ok) setMomentumKpis(kpi.data);
+      setFlash(`CAGR start year updated to ${res.data.cagrBaseYear}. Live KPIs refreshed.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to save CAGR start year.');
+    } finally {
+      setSavingMomentum(false);
+    }
+  };
 
   const openRatingEditModal = (tier: FormulaRatingTier) => {
     const row = ratingRows.find((r) => r.tier === tier);
@@ -930,6 +995,104 @@ export default function FormulaManager() {
             </div>
           )}
 
+          {!loading && activeNav === 'momentum_kpis' && (
+            <div className="mt-4 space-y-5">
+              <p className="max-w-2xl text-sm text-muted-foreground">
+                CAGR uses{' '}
+                <span className="font-mono text-foreground">
+                  (1 + total return)^(1 / (year − start + week/52)) − 1
+                </span>
+                . Change the start year when you truncate track-record history. Total Return still comes
+                from closed weeks; only CAGR and the “Since YYYY” label move.
+              </p>
+
+              <div className="min-w-0 overflow-x-auto">
+                <table className="w-full min-w-140 border-separate border-spacing-0 text-sm">
+                  <thead className="text-left text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                    <tr>
+                      <th className="border-b border-border/80 px-4 py-3">Parameter</th>
+                      <th className="border-b border-border/80 px-4 py-3">Description</th>
+                      <th className="border-b border-border/80 px-4 py-3 text-right">Value</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr className="border-b border-border transition-colors hover:bg-muted/30">
+                      <td className="px-4 py-4">
+                        <div className="font-semibold text-foreground">Track record start year</div>
+                        <div className="font-mono text-xs text-muted-foreground">cagr_base_year</div>
+                      </td>
+                      <td className="max-w-md px-4 py-4 text-muted-foreground">
+                        Base year in the CAGR formula and the “Since YYYY” caption on Momentum Picks.
+                      </td>
+                      <td className="px-4 py-4">
+                        <div className="flex justify-end">
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min={2000}
+                            max={2100}
+                            step={1}
+                            value={draftCagrYear}
+                            onChange={(e) => setDraftCagrYear(e.target.value)}
+                            disabled={savingMomentum}
+                            className={`${adminField} w-28 text-right`}
+                            aria-label="Momentum CAGR start year"
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              {momentumKpis ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  {[
+                    {
+                      label: 'Total Return',
+                      value: formatTotalReturnPct(momentumKpis.totalReturn, 0),
+                    },
+                    { label: 'CAGR', value: formatRatioAsPct(momentumKpis.cagr, 1) },
+                    { label: 'Hit Rate', value: formatRatioAsPct(momentumKpis.hitRate, 0) },
+                  ].map((k) => (
+                    <div
+                      key={k.label}
+                      className="rounded-xl border border-border/80 bg-muted/20 px-4 py-3"
+                    >
+                      <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                        {k.label}
+                      </p>
+                      <p className="mt-1 text-lg font-semibold tabular-nums text-foreground">{k.value}</p>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+
+              <div className="flex flex-wrap items-center gap-3">
+                <AdminPrimaryButton
+                  icon={Save}
+                  disabled={
+                    savingMomentum ||
+                    momentumSettings == null ||
+                    String(momentumSettings.cagrBaseYear) === draftCagrYear.trim()
+                  }
+                  onClick={() => void saveMomentumCagrYear()}
+                >
+                  {savingMomentum ? 'Saving…' : 'Save Changes'}
+                </AdminPrimaryButton>
+                {momentumSettings ? (
+                  <p className="text-xs text-muted-foreground">
+                    Live: Since {momentumSettings.cagrBaseYear}
+                    {momentumSettings.updatedAt
+                      ? ` · ${new Date(momentumSettings.updatedAt).toLocaleString()}`
+                      : ''}
+                    {momentumSettings.updatedBy ? ` · ${momentumSettings.updatedBy}` : ''}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+          )}
+
           {!loading && activeNav === 'scoring_weights' && (
             <div className="mt-4 space-y-4">
               <div className="rounded-xl border border-primary/20 bg-primary/5 px-4 py-4">
@@ -1055,20 +1218,22 @@ export default function FormulaManager() {
             </div>
           )}
 
-          <div className="mt-6 flex flex-wrap items-center gap-3">
-            {activeNav !== 'rating_labels' && (
-              <AdminPrimaryButton icon={Save} onClick={onSave} disabled={saving || !canSave}>
-                {saving ? 'Saving…' : 'Save Changes'}
-              </AdminPrimaryButton>
-            )}
-            <AdminGhostButton icon={Undo2} onClick={onReset} disabled={saving}>
-              Reset to Default
-            </AdminGhostButton>
-            <p className="flex w-full items-center gap-2 text-xs text-amber-800 dark:text-amber-200 lg:ml-auto lg:w-auto">
-              <span aria-hidden>⚠️</span>
-              Changes apply to live calculations on the next Edge Function run.
-            </p>
-          </div>
+          {activeNav !== 'momentum_kpis' ? (
+            <div className="mt-6 flex flex-wrap items-center gap-3">
+              {activeNav !== 'rating_labels' && (
+                <AdminPrimaryButton icon={Save} onClick={onSave} disabled={saving || !canSave}>
+                  {saving ? 'Saving…' : 'Save Changes'}
+                </AdminPrimaryButton>
+              )}
+              <AdminGhostButton icon={Undo2} onClick={onReset} disabled={saving}>
+                Reset to Default
+              </AdminGhostButton>
+              <p className="flex w-full items-center gap-2 text-xs text-amber-800 dark:text-amber-200 lg:ml-auto lg:w-auto">
+                <span aria-hidden>⚠️</span>
+                Changes apply to live calculations on the next Edge Function run.
+              </p>
+            </div>
+          ) : null}
         </section>
       </div>
 
