@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Loader2, Lock, Radar, RefreshCw, Save } from 'lucide-react';
+import { CalendarRange, Loader2, Lock, Radar, RefreshCw, Save } from 'lucide-react';
 import {
   AdminAlert,
   AdminGhostButton,
@@ -17,9 +17,12 @@ import {
   closeWeekAction,
   getCurrentWeekAction,
   getMomentumKpisAction,
+  getMomentumSettingsAction,
   listTrackRecordAction,
   refreshCurrentWeekPricesAction,
   saveCurrentWeekAction,
+  setMomentumCagrBaseYearAction,
+  type MomentumSettings,
 } from '../../_actions/momentum';
 import type { MomentumCurrentPick, MomentumCurrentWeek, MomentumKpis, MomentumTrackWeek } from '@/lib/momentum/types';
 import { MOMENTUM_STRATEGIES } from '@/lib/momentum/types';
@@ -320,6 +323,9 @@ export default function MomentumCurrentWeekEditor({ dataActive = true }: { dataA
   const [picks, setPicks] = useState<MomentumCurrentPick[]>([]);
   const [track, setTrack] = useState<MomentumTrackWeek[]>([]);
   const [kpis, setKpis] = useState<MomentumKpis | null>(null);
+  const [settings, setSettings] = useState<MomentumSettings | null>(null);
+  const [draftCagrYear, setDraftCagrYear] = useState('2022');
+  const [savingSettings, setSavingSettings] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -332,14 +338,16 @@ export default function MomentumCurrentWeekEditor({ dataActive = true }: { dataA
     setError(null);
     try {
       const token = await getAccessToken();
-      const [cw, tr, kpi] = await Promise.all([
+      const [cw, tr, kpi, st] = await Promise.all([
         getCurrentWeekAction(token),
         listTrackRecordAction(token, { limit: 12 }),
         getMomentumKpisAction(token),
+        getMomentumSettingsAction(token),
       ]);
       if (!cw.ok) throw new Error(cw.error);
       if (!tr.ok) throw new Error(tr.error);
       if (!kpi.ok) throw new Error(kpi.error);
+      if (!st.ok) throw new Error(st.error);
       setWeek(cw.data);
       setDraftYear(String(cw.data.year));
       setDraftWeek(String(cw.data.week));
@@ -347,6 +355,8 @@ export default function MomentumCurrentWeekEditor({ dataActive = true }: { dataA
       setPicks(cw.data.picks.map(normalizePickPercents));
       setTrack(tr.data);
       setKpis(kpi.data);
+      setSettings(st.data);
+      setDraftCagrYear(String(st.data.cagrBaseYear));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load.');
     } finally {
@@ -478,6 +488,36 @@ export default function MomentumCurrentWeekEditor({ dataActive = true }: { dataA
     }
   };
 
+  const saveCagrBaseYear = async () => {
+    const year = Math.trunc(Number(draftCagrYear));
+    if (!Number.isFinite(year) || year < 2000 || year > 2100) {
+      setError('Enter a valid track-record start year between 2000 and 2100.');
+      return;
+    }
+    if (settings && year === settings.cagrBaseYear) {
+      setToast(`Already set to ${year}.`);
+      return;
+    }
+    setSavingSettings(true);
+    setError(null);
+    try {
+      const token = await getAccessToken();
+      const res = await setMomentumCagrBaseYearAction(token, year);
+      if (!res.ok) throw new Error(res.error);
+      setSettings(res.data);
+      setDraftCagrYear(String(res.data.cagrBaseYear));
+      const kpi = await getMomentumKpisAction(token);
+      if (kpi.ok) setKpis(kpi.data);
+      setToast(
+        `CAGR now uses ${res.data.cagrBaseYear} as the start year. Web + apps update from the server KPIs.`
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to save start year.');
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
   const strategyLabel = useMemo(() => {
     const m = new Map(MOMENTUM_STRATEGIES.map((s) => [s.id, s.label]));
     return (id: MomentumCurrentPick['strategy']) => m.get(id) ?? id;
@@ -526,6 +566,65 @@ export default function MomentumCurrentWeekEditor({ dataActive = true }: { dataA
           ) : null}
         </div>
       ) : null}
+
+      <section className={`${adminSurface} min-w-0`}>
+        <div className="flex items-center gap-2.5 border-b border-black/6 px-5 py-4 sm:px-6">
+          <div className="flex size-8 items-center justify-center rounded-full bg-primary/10 text-primary">
+            <CalendarRange size={15} strokeWidth={1.75} />
+          </div>
+          <div className="min-w-0">
+            <h3 className="text-[15px] font-semibold tracking-tight text-foreground">
+              Track record start year
+            </h3>
+            <p className="text-xs text-muted-foreground">Controls CAGR &amp; the “Since YYYY” label</p>
+          </div>
+        </div>
+        <div className={`space-y-4 ${adminSurfacePad}`}>
+          <p className="max-w-2xl text-sm text-muted-foreground">
+            When you simplify history (e.g. drop years before 2022), set the start year here. Total Return
+            still comes from the track record rows; CAGR recalculates from this year. Web updates
+            immediately; apps pick it up once they use server KPIs.
+          </p>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <label className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <span className="text-xs font-medium text-foreground">Start year</span>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={2000}
+                max={2100}
+                step={1}
+                value={draftCagrYear}
+                onChange={(e) => setDraftCagrYear(e.target.value)}
+                disabled={loading || savingSettings}
+                className={`${adminField} max-w-[10rem]`}
+                aria-label="Track record start year for CAGR"
+              />
+            </label>
+            <AdminPrimaryButton
+              icon={Save}
+              disabled={
+                loading ||
+                savingSettings ||
+                settings == null ||
+                String(settings.cagrBaseYear) === draftCagrYear.trim()
+              }
+              onClick={() => void saveCagrBaseYear()}
+            >
+              {savingSettings ? 'Saving…' : 'Save start year'}
+            </AdminPrimaryButton>
+          </div>
+          {settings ? (
+            <p className="text-[11px] text-muted-foreground">
+              Live: Since {settings.cagrBaseYear}
+              {settings.updatedAt
+                ? ` · last changed ${new Date(settings.updatedAt).toLocaleString()}`
+                : ''}
+              {settings.updatedBy ? ` · ${settings.updatedBy}` : ''}
+            </p>
+          ) : null}
+        </div>
+      </section>
 
       <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm sm:rounded-2xl">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3.5 sm:px-5">

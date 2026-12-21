@@ -550,3 +550,66 @@ export async function getMomentumKpisAction(
   });
 }
 
+export type MomentumSettings = {
+  cagrBaseYear: number;
+  updatedAt: string | null;
+  updatedBy: string | null;
+};
+
+/** Load Momentum product settings (CAGR / “Since YYYY” base year). */
+export async function getMomentumSettingsAction(
+  accessToken: string | null | undefined
+): Promise<ActionResult<MomentumSettings>> {
+  return withAdmin(accessToken, async () => {
+    const admin = getAdminSupabase();
+    const { data, error } = await admin
+      .from('momentum_settings')
+      .select('cagr_base_year, updated_at, updated_by')
+      .eq('id', 1)
+      .maybeSingle();
+    if (error) return err(error.message);
+    return ok({
+      cagrBaseYear: data?.cagr_base_year != null ? Number(data.cagr_base_year) : 2022,
+      updatedAt: data?.updated_at ?? null,
+      updatedBy: data?.updated_by ?? null,
+    });
+  });
+}
+
+/**
+ * Update CAGR base year. Live `momentum_kpis` view picks this up immediately —
+ * web + apps (after the server-KPI release) show the new “Since YYYY” without redeploy.
+ */
+export async function setMomentumCagrBaseYearAction(
+  accessToken: string | null | undefined,
+  cagrBaseYear: number
+): Promise<ActionResult<MomentumSettings>> {
+  return withAdmin(accessToken, async (ctx) => {
+    const year = Math.trunc(Number(cagrBaseYear));
+    if (!Number.isFinite(year) || year < 2000 || year > 2100) {
+      return err('Enter a valid start year between 2000 and 2100.');
+    }
+    const admin = getAdminSupabase();
+    const now = new Date().toISOString();
+    const { data, error } = await admin
+      .from('momentum_settings')
+      .upsert(
+        {
+          id: 1,
+          cagr_base_year: year,
+          updated_at: now,
+          updated_by: ctx.email ?? null,
+        },
+        { onConflict: 'id' }
+      )
+      .select('cagr_base_year, updated_at, updated_by')
+      .single();
+    if (error) return err(error.message);
+    return ok({
+      cagrBaseYear: Number(data.cagr_base_year),
+      updatedAt: data.updated_at ?? now,
+      updatedBy: data.updated_by ?? null,
+    });
+  });
+}
+
