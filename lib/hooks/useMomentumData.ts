@@ -61,7 +61,15 @@ export function useMomentumCurrentWeek() {
         setWeek(null);
         return;
       }
-      // Overlay hourly-collected stock prices so Refresh / load stay in sync with collect.
+      // Current-week quotes are written onto the picks themselves. Overlay
+      // collected prices only when a pick still has no Current Price.
+      const missingPrice = assembled.picks.some(
+        (p) => (p.ticker ?? '').trim() && p.currentPrice == null
+      );
+      if (!missingPrice) {
+        setWeek(assembled);
+        return;
+      }
       const prices = await lookupCollectedPrices(
         supabase,
         assembled.picks.map((p) => p.ticker)

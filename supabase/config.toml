@@ -6,3 +6,6 @@ verify_jwt = false
 
 [functions.import-candidates-data]
 verify_jwt = false
+
+[functions.refresh-momentum-prices]
+verify_jwt = false

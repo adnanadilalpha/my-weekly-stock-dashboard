@@ -1,10 +1,7 @@
 'use server';
 
 import { getAdminSupabase } from '@/lib/server/supabase-admin';
-import {
-  applyPriceToPickFields,
-  lookupCollectedPrices,
-} from '@/lib/momentum/collected-prices';
+import { refreshMomentumCurrentWeekPrices } from '@/lib/server/refresh-momentum-current-week';
 import {
   average,
   compoundCumulative,
@@ -296,32 +293,16 @@ export async function saveCurrentWeekAction(
       if (pickErr) return err(pickErr.message);
     }
 
+    // Pull live quotes for the saved tickers so a ticker change does not wait on collect.
+    try {
+      await refreshMomentumCurrentWeekPrices(admin);
+    } catch (e) {
+      console.warn('[momentum] post-save price refresh failed', e);
+    }
+
     const { header, picks } = await ensureCurrentWeek(admin);
     return ok(toCurrentWeek(header, picks));
   });
-}
-
-async function fetchYahooPrice(ticker: string): Promise<number | null> {
-  const sym = ticker.trim().toUpperCase();
-  if (!sym) return null;
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=1d&range=5d`;
-  try {
-    const r = await fetch(url, {
-      signal: AbortSignal.timeout(12_000),
-      headers: {
-        'User-Agent': 'Mozilla/5.0',
-        Accept: 'application/json',
-      },
-    });
-    if (!r.ok) return null;
-    const j = (await r.json()) as {
-      chart?: { result?: Array<{ meta?: { regularMarketPrice?: number } }> };
-    };
-    const price = j.chart?.result?.[0]?.meta?.regularMarketPrice;
-    return price != null && Number.isFinite(price) && price > 0 ? price : null;
-  } catch {
-    return null;
-  }
 }
 
 export async function refreshCurrentWeekPricesAction(
@@ -329,38 +310,10 @@ export async function refreshCurrentWeekPricesAction(
 ): Promise<ActionResult<MomentumCurrentWeek>> {
   return withAdmin(accessToken, async (ctx) => {
     const admin = getAdminSupabase();
-    const { header, picks } = await ensureCurrentWeek(admin);
-    const tickers = picks
-      .map((p) => (p.ticker ?? '').trim().toUpperCase())
-      .filter(Boolean);
-    const collected = await lookupCollectedPrices(admin, tickers);
-
-    for (const pick of picks) {
-      const ticker = (pick.ticker ?? '').trim().toUpperCase();
-      if (!ticker) continue;
-      // Prefer hourly-collected stock prices; Yahoo only if collect has no quote yet.
-      const price = collected.get(ticker) ?? (await fetchYahooPrice(ticker));
-      if (price == null) continue;
-      const next = applyPriceToPickFields(
-        {
-          direction: pick.direction,
-          weekOpen: pick.week_open == null ? null : Number(pick.week_open),
-          return5d: pick.return_5d == null ? null : Number(pick.return_5d),
-          returnStopLoss: pick.return_stop_loss == null ? null : Number(pick.return_stop_loss),
-        },
-        price
-      );
-
-      const { error } = await admin
-        .from('momentum_week_current_picks')
-        .update({
-          current_price: next.currentPrice,
-          return_5d: next.return5d,
-          return_stop_loss: next.returnStopLoss,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', pick.id);
-      if (error) return err(error.message);
+    await ensureCurrentWeek(admin);
+    const result = await refreshMomentumCurrentWeekPrices(admin);
+    if (!result.ok && result.failed.length > 0) {
+      return err(`Could not refresh live prices for: ${result.failed.join(', ')}`);
     }
 
     await admin
